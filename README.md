@@ -32,9 +32,10 @@ Beyond copying files:
 ### Debian, Ubuntu and derivatives
 
 ```sh
-curl -fsSL https://apt.radicle.tools/pubkey.asc | sudo tee /etc/apt/keyrings/radicle-tools.asc > /dev/null
-echo "deb [signed-by=/etc/apt/keyrings/radicle-tools.asc] https://apt.radicle.tools stable main" | sudo tee /etc/apt/sources.list.d/radicle-tools.list
-sudo apt update && sudo apt install radicle-backup
+curl -fsSL https://apt.radicle.tools/pubkey.asc | sudo tee /etc/apt/keyrings/radicle-tools.asc > /dev/null &&
+echo "deb [signed-by=/etc/apt/keyrings/radicle-tools.asc] https://apt.radicle.tools stable main" | sudo tee /etc/apt/sources.list.d/radicle-tools.list > /dev/null &&
+sudo apt update &&
+sudo apt install radicle-backup
 ```
 
 Updates arrive through `apt upgrade` like anything else, and through `unattended-upgrades` if you enable this origin for it (see [Automatic updates](#automatic-updates)).
@@ -42,14 +43,14 @@ Updates arrive through `apt upgrade` like anything else, and through `unattended
 ### Prebuilt binary
 
 ```sh
-curl -fsSL https://github.com/maninak/radicle-backup/releases/latest/download/rad-backup-x86_64-unknown-linux-musl.tar.gz | tar -xz
+curl -fsSL https://github.com/maninak/radicle-backup/releases/latest/download/rad-backup-x86_64-unknown-linux-musl.tar.gz | tar -xz &&
 sudo install -m 755 rad-backup-x86_64-unknown-linux-musl/rad-backup /usr/local/bin/
 ```
 
 Every release ships `sha256sums.txt` and a signature beside it, and `verify.sh` in the same release checks both. It trusts the `allowed_signers` next to itself, and the copy in the release came from the same place as the binary, so run the one from a Radicle clone:
 
 ```sh
-rad clone rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J
+rad clone rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J &&
 radicle-backup/packaging/release/verify.sh <the directory you downloaded into>
 ```
 
