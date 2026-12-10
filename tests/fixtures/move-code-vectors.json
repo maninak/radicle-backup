@@ -1,0 +1,120 @@
+{
+  "workFactor": 8,
+  "codes": [
+    {
+      "letters": [9, 24, 24, 22, 11, 13, 17, 23, 8, 20, 20, 19, 24, 10, 21, 25, 0, 24, 7, 23, 6, 23, 6, 7, 7, 5, 8, 5],
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "letters": [25, 11, 23, 9, 15, 8, 0, 10, 18, 13, 5, 6, 24, 2, 7, 15, 14, 12, 7, 5, 25, 23, 13, 20, 17, 8, 19, 8],
+      "code": "ZLXJQ-PIAKZ-SNFGM-YCHPG-OMHFP-ZXNUU-RITIY"
+    },
+    {
+      "letters": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "code": "AAAAA-AAAAY-AAAAW-AAAAU-AAAAS-AAAAQ-AAAAO"
+    },
+    {
+      "letters": [25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25],
+      "code": "ZZZZE-ZZZZC-ZZZZA-ZZZZY-ZZZZW-ZZZZU-ZZZZS"
+    }
+  ],
+  "parse": [
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF",
+      "what": "the canonical form",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "jyywd lnrxa iuuts ykvzi ayhxt gxghv hfiff",
+      "what": "lowercase with spaces",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "JYYWDLNRXAIUUTSYKVZIAYHXTGXGHVHFIFF",
+      "what": "no separators",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "jyywd lnrxa 1uuts ykvz1 ayhxt gxghv hf1ff",
+      "what": "1 for I",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "ZLXJQ-PIAKZ-SNFGM-YCHPG-0MHFP-ZXNUU-RITIY",
+      "what": "0 for O",
+      "expect": "code",
+      "code": "ZLXJQ-PIAKZ-SNFGM-YCHPG-OMHFP-ZXNUU-RITIY"
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS\nYKVZI-AYHXT-GXGHV-HFIFF\n",
+      "what": "a line break inside and one at the end",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "  JYYWD . LNRXA / IUUTS _ YKVZI : AYHXT , GXGHV ; HFIFF  ",
+      "what": "other separators",
+      "expect": "code",
+      "code": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF"
+    },
+    {
+      "input": "JYYWD-LNRXA-IVUTS-YKVZI-AYHXT-GXGHV-HFIFF",
+      "what": "one changed letter in group 3",
+      "expect": "typo",
+      "groups": [3]
+    },
+    {
+      "input": "JYYWD-LNRXB-IUUTS-YKVZI-AYHXU-GXGHV-HFIFF",
+      "what": "changed letters in groups 2 and 5",
+      "expect": "typo",
+      "groups": [2, 5]
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YK2ZI-AYHXT-GXGHV-HFIFF",
+      "what": "a digit in group 4",
+      "expect": "typo",
+      "groups": [4]
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIF0",
+      "what": "a 0 in the last group, read as O",
+      "expect": "typo",
+      "groups": [7]
+    },
+    {
+      "input": "LNRXA-JYYWD-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF",
+      "what": "groups 1 and 2 swapped",
+      "expect": "typo",
+      "groups": [1, 2]
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIF",
+      "what": "34 letters",
+      "expect": "not-a-code"
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFFA",
+      "what": "36 letters",
+      "expect": "not-a-code"
+    },
+    {
+      "input": "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFÉ",
+      "what": "a non-ASCII letter, which is not a code letter",
+      "expect": "not-a-code"
+    },
+    {
+      "input": "",
+      "what": "nothing",
+      "expect": "not-a-code"
+    },
+    {
+      "input": "correct horse battery staple",
+      "what": "a passphrase",
+      "expect": "not-a-code"
+    }
+  ]
+}

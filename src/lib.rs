@@ -37,6 +37,7 @@ pub mod error;
 pub mod instructions;
 pub mod key;
 pub mod manifest;
+pub mod move_code;
 
 #[cfg(feature = "cli")]
 mod app;
