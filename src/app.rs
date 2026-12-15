@@ -52,18 +52,30 @@ pub(crate) fn emit(stdout: &mut dyn Write, bytes: &[u8]) -> Result<ExitCode> {
     }
 }
 
+/// Renders into memory first, because clap_complete panics when the writer fails, and `| head`
+/// makes it fail.
+fn completions(shell: clap_complete::Shell) -> Vec<u8> {
+    let mut command = Cli::command();
+    let name = command.get_name().to_string();
+    let mut rendered = Vec::new();
+    clap_complete::generate(shell, &mut command, name, &mut rendered);
+    if shell == clap_complete::Shell::Bash {
+        // clap_complete spells a hyphenated binary's command names two ways, so the loop picks
+        // `rad__backup__subcmd__create`, no case branch matches it, and nothing after a command
+        // completes. The test below goes red when clap_complete changes this spelling.
+        rendered = String::from_utf8_lossy(&rendered)
+            .replace("rad__subcmd__backup", "rad__backup")
+            .into_bytes();
+    }
+    rendered
+}
+
 fn run(cli: &Cli, term: Term) -> Result<ExitCode> {
     // Completions and the manual page need no home, because package builds generate them on
     // machines that have never run Radicle
     match &cli.command {
         Some(Command::Completions(args)) => {
-            let mut command = Cli::command();
-            let name = command.get_name().to_string();
-            // Rendered into memory first, because clap_complete panics when the writer
-            // fails, and `| head` makes it fail
-            let mut rendered = Vec::new();
-            clap_complete::generate(args.shell, &mut command, name, &mut rendered);
-            return emit(&mut std::io::stdout(), &rendered);
+            return emit(&mut std::io::stdout(), &completions(args.shell));
         }
         Some(Command::Man) => return man::run(man::Stdout::detect(), &mut std::io::stdout()),
         _ => {}
@@ -132,5 +144,34 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<ExitCode> {
         Some(Command::MoveCode) => cmd::move_code::run(ctx).map(|()| ExitCode::SUCCESS),
         Some(Command::Diff) => cmd::diff::run(ctx),
         Some(Command::Completions(_) | Command::Man) => Ok(ExitCode::SUCCESS),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completions;
+
+    /// Every command the bash loop picks has a case branch, or nothing after that command
+    /// completes.
+    #[test]
+    fn bash_completion_reaches_every_command() {
+        let script = String::from_utf8(completions(clap_complete::Shell::Bash))
+            .expect("the script is UTF-8");
+        let picked: Vec<&str> = script
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("cmd=\"")?.strip_suffix('"'))
+            .filter(|cmd| !cmd.is_empty())
+            .collect();
+        assert!(
+            picked.len() > 10,
+            "the loop picks {} commands",
+            picked.len()
+        );
+        for cmd in picked {
+            assert!(
+                script.lines().any(|line| line.trim() == format!("{cmd})")),
+                "no case branch for {cmd}"
+            );
+        }
     }
 }
