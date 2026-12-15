@@ -93,35 +93,6 @@ epoch:
 rfc-date:
     @TZ=UTC date -R -d "@$(just epoch)" 2>/dev/null || TZ=UTC date -R -r "$(just epoch)"
 
-# Build twice from scratch and prove the two binaries are the same file
-repro:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    first=$(mktemp -d) && second=$(mktemp -d)
-    CARGO_TARGET_DIR=$first just build-repro
-    CARGO_TARGET_DIR=$second just build-repro
-    a=$(sha256sum "$first/release/rad-backup" | cut -d" " -f1)
-    b=$(sha256sum "$second/release/rad-backup" | cut -d" " -f1)
-    rm -rf "$first" "$second"
-    echo "first  $a"
-    echo "second $b"
-    [ "$a" = "$b" ] && echo "reproducible" || { echo "NOT reproducible" >&2; exit 1; }
-
-# A release build with every source of build-machine noise removed
-build-repro:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export SOURCE_DATE_EPOCH="$(just epoch)"
-    # CARGO_ENCODED_RUSTFLAGS, because RUSTFLAGS splits on whitespace and a checkout path with
-    # a space in it would break the flags. The third prefix puts the std source back at the
-    # path rustc writes when the `rust-src` component is not installed, because with it
-    # installed the binary names the builder's rustup directory instead.
-    sysroot="$(rustc --print sysroot)"
-    hash="$(rustc -vV | sed -n 's/^commit-hash: //p')"
-    [ -n "$hash" ] || { echo "rustc -vV printed no commit-hash" >&2; exit 1; }
-    export CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/build\x1f--remap-path-prefix=%s=/cargo\x1f--remap-path-prefix=%s/lib/rustlib/src/rust=/rustc/%s' "$PWD" "${CARGO_HOME:-$HOME/.cargo}" "$sysroot" "$hash")"
-    cargo build --release --locked
-
 # Both builds run from one copy of the tracked tree, the second with its own CARGO_HOME. On a
 # toolchain without the target, as on a fresh CI runner, cross installs the target for the first
 # and adds rust-src for the second. Elsewhere both builds see the same toolchain, so the recipe
@@ -129,8 +100,8 @@ build-repro:
 # that works on any machine. Needs cross 0.2.5 and docker, as a release build does.
 
 # Build the x86_64 musl release binary through cross twice from one clean checkout path, the
-# second with its own cargo home, and prove the two are the same file. No CI job runs it yet.
-repro-musl:
+# second with its own cargo home, and prove the two are the same file
+repro:
     #!/usr/bin/env bash
     set -euo pipefail
     target=x86_64-unknown-linux-musl
