@@ -300,7 +300,7 @@ recovery posture of /home/alice/.radicle
 
 ✓ key passphrase: the key is encrypted with aes256-ctr (bcrypt)
 ✓ backup: alice-z6Mk<nid>-20260914T031700Z.tar.zst.age in /mnt/backups/radicle was taken today
-✓ archive encryption: alice-z6Mk<nid>-20260914T031700Z.tar.zst.age opens only with the passphrase it was sealed under
+✓ archive encryption: alice-z6Mk<nid>-20260914T031700Z.tar.zst.age opens only with the passphrase it was encrypted with
 ✓ archive location: /mnt/backups/radicle/alice-z6Mk<nid>-20260914T031700Z.tar.zst.age is on a different filesystem from your Radicle data
 ✗ private repositories: 1 of 3 is in no archive and on no other node
   --> rad backup --repos private
@@ -354,7 +354,7 @@ rad backup restore radicle-move.tar.zst.age      # on the new machine
 
 The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity fork. `--keep-source` skips the retirement and warns you, in those words.
 
-Without `--code`, `move` seals the archive at a passphrase work factor of 18 on every machine, so Grove on a phone can open it.
+Without `--code`, `move` encrypts the archive at a passphrase work factor of 18 on every machine, so Grove on a phone can open it.
 
 ```sh
 rad backup move --code ~/radicle-move.tar.zst.age

@@ -119,7 +119,7 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
 }
 
 /// Checks an archive. `secret` is what opens it when the caller already holds that, as a move
-/// holds the code it sealed with, so nothing is asked and nothing passes through the
+/// holds the code it encrypted with, so nothing is asked and nothing passes through the
 /// environment. Without it, the archive's passphrase is asked for as any reader asks.
 pub fn check(
     ctx: &Ctx,

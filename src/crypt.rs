@@ -176,7 +176,7 @@ pub struct Identities {
     pub is_interactive: bool,
 }
 
-/// The scrypt work factor `rad backup move` seals a passphrase archive at, whatever this
+/// The scrypt work factor `rad backup move` encrypts a passphrase archive at, whatever this
 /// machine's speed: about 256 MiB and a second. The archive's whole journey is to another
 /// machine, and 18 is what Grove opens on any device, a phone included.
 pub const MOVE_WORK_FACTOR: u8 = 18;
@@ -683,7 +683,7 @@ impl Protects {
     }
 
     /// What to do about an empty passphrase. `--plaintext` is offered only when an archive is
-    /// being sealed, because the flag turns off the archive's encryption and nothing else.
+    /// being encrypted, because the flag turns off the archive's encryption and nothing else.
     #[cfg(feature = "cli")]
     fn remedy_for_empty(self, purpose: Purpose) -> &'static str {
         match (self, purpose) {
@@ -784,7 +784,7 @@ pub enum MoveCodeFrom {
     File(PathBuf),
 }
 
-/// Reads the move code an archive was sealed with, from the passphrase file, the environment,
+/// Reads the move code an archive was encrypted with, from the passphrase file, the environment,
 /// or the person at the terminal.
 ///
 /// The prompt shows what is typed, unlike a passphrase prompt, because the code was printed in

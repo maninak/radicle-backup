@@ -66,7 +66,7 @@ thiserror = "2.0.21"
 zeroize = "1.9.0"
 zstd = "0.14.3"
 
-# `move` seals at a pinned scrypt work factor of 18, which unoptimized scrypt takes about a
+# `move` encrypts at a pinned scrypt work factor of 18, which unoptimized scrypt takes about a
 # minute over. Optimizing these crates alone keeps a debug move, and so the test suite, to
 # seconds.
 [profile.dev.package.scrypt]

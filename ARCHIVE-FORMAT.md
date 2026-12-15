@@ -126,7 +126,7 @@ The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must no
 
 ## Move codes
 
-`rad backup move --code` seals the archive with a move code in place of a passphrase. The archive is an ordinary age scrypt file, and the code as printed is its passphrase, so `age -d` opens it given the code exactly as shown, in capitals and with its dashes.
+`rad backup move --code` encrypts the archive with a move code in place of a passphrase. The archive is an ordinary age scrypt file, and the code as printed is its passphrase, so `age -d` opens it given the code exactly as shown, in capitals and with its dashes.
 
 A code is 7 groups of 5 capital letters, for example `JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF`:
 

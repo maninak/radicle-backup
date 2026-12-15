@@ -654,7 +654,7 @@ fn check_archive_encryption(
             Ok(_) => Check::new(
                 ID,
                 Verdict::Pass,
-                format!("{name} opens only with the passphrase it was sealed under"),
+                format!("{name} opens only with the passphrase it was encrypted with"),
             ),
             Err(Error::PathlessIo(e)) => return Err(Error::io(&archive.path, e)),
             Err(e) => Check::new(
@@ -1489,7 +1489,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Writes a real archive sealed as asked, and returns the record a directory scan makes.
+    /// Writes a real archive encrypted as asked, and returns the record a directory scan makes.
     ///
     /// The checks read the file, so a fixture made only of a `state::Record` tests a claim.
     fn archive_at(
@@ -1553,12 +1553,12 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_sealed_with_a_passphrase_passes_without_asking_for_it() {
+    fn an_archive_encrypted_with_a_passphrase_passes_without_asking_for_it() {
         let dir = std::env::temp_dir().join(format!("rad-backup-pass-{}", std::process::id()));
-        let sealed = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
+        let encrypted = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
             "open sesame".to_string(),
         ));
-        let archive = archive_at(&dir, "sealed.tar.zst.age", &sealed);
+        let archive = archive_at(&dir, "encrypted.tar.zst.age", &encrypted);
 
         // No passphrase is given or read, because nobody schedules a report that prompts
         let check = check_archive_encryption(&Default::default(), Some(&archive), None)
@@ -1572,10 +1572,10 @@ mod tests {
     fn a_passphrase_archive_whose_header_no_passphrase_can_read_fails() {
         let scratch = TestScratch::create("doctor-damaged-scrypt");
         let dir = scratch.path_of("backups");
-        let sealed = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
+        let encrypted = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
             "open sesame".to_string(),
         ));
-        let archive = archive_at(&dir, "sealed.tar.zst.age", &sealed);
+        let archive = archive_at(&dir, "encrypted.tar.zst.age", &encrypted);
         let bytes = std::fs::read(&archive.path).expect("the archive is readable");
         let tag = b"-> scrypt ";
         let salt = bytes

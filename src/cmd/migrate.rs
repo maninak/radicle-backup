@@ -56,7 +56,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         true => {
             if read_passphrase_in_env() {
                 ctx.term.detail(&format!(
-                    "{ARCHIVE_PASSPHRASE_ENV} is not used. --code seals the archive with a new \
+                    "{ARCHIVE_PASSPHRASE_ENV} is not used. --code encrypts the archive with a new \
                      code"
                 ));
             }
@@ -66,7 +66,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
     };
     let seal = match &code {
         Some(code) => backup::Seal::MoveCode(code),
-        // The archive's whole journey is to another machine, so it is sealed at a factor every
+        // The archive's whole journey is to another machine, so it is encrypted at a factor every
         // Grove opens, rather than at what age times this machine at
         None => backup::Seal::AskedAt(MOVE_WORK_FACTOR),
     };
@@ -412,12 +412,12 @@ fn is_out_of_space(error: &Error) -> bool {
 }
 
 /// Asks before the key is retired, and refuses when the answer is no.
-fn confirm_retire(ctx: &Ctx, archive: &Path, is_sealed_with_a_code: bool) -> Result<()> {
+fn confirm_retire(ctx: &Ctx, archive: &Path, is_encrypted_with_a_code: bool) -> Result<()> {
     let mut question = format!(
         "Retire the key on this machine? The archive at {} will hold the only usable copy.",
         archive.display()
     );
-    if is_sealed_with_a_code {
+    if is_encrypted_with_a_code {
         question.push_str(" The code that opens it is shown next.");
     }
     if ctx.term.confirm(&question)? {

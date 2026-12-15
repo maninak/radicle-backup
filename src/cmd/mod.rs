@@ -51,7 +51,7 @@ impl Ctx {
 
 /// Reads the passphrase for opening `archive`, if that archive wants one.
 ///
-/// An archive sealed with a move code asks for the code, shows it as it is typed, and reads
+/// An archive encrypted with a move code asks for the code, shows it as it is typed, and reads
 /// it in any case and with any separators. What it hands back is what opens the archive.
 pub fn read_archive_passphrase(
     ctx: &Ctx,
@@ -60,7 +60,7 @@ pub fn read_archive_passphrase(
     if !crate::crypt::needs_passphrase(archive)? {
         return Ok(None);
     }
-    if !is_sealed_with_a_move_code(archive)? {
+    if !is_encrypted_with_a_move_code(archive)? {
         return Ok(Some(crate::crypt::read_passphrase(
             crate::crypt::Protects::Archive,
             ctx.global.passphrase_file.as_deref(),
@@ -79,7 +79,7 @@ pub fn read_archive_passphrase(
 
 /// Whether the archive asks for exactly the work factor that marks a move code. Factors 1 to 7
 /// and 9 are kept for later code grammars, and until then they are passphrase archives.
-fn is_sealed_with_a_move_code(archive: &Path) -> Result<bool> {
+fn is_encrypted_with_a_move_code(archive: &Path) -> Result<bool> {
     let mut file = std::fs::File::open(archive).map_err(|e| Error::io(archive, e))?;
     let work = crate::crypt::scrypt_work(&mut file).map_err(|e| match e {
         Error::PathlessIo(e) => Error::io(archive, e),
@@ -399,8 +399,8 @@ pub fn rfc3339_stamp(at: jiff::Timestamp) -> String {
 mod tests {
     use super::*;
 
-    /// A passphrase archive at `work_factor`, sealed with `passphrase`.
-    fn sealed_at(
+    /// A passphrase archive at `work_factor`, encrypted with `passphrase`.
+    fn encrypted_at(
         scratch: &crate::key::tests::TestScratch,
         name: &str,
         passphrase: &str,
@@ -430,11 +430,11 @@ mod tests {
             crate::move_code::Parsed::Typo { .. }
         ));
 
-        let at_nine = sealed_at(&scratch, "nine.age", passphrase, 9);
-        assert!(!is_sealed_with_a_move_code(&at_nine).expect("the header reads"));
+        let at_nine = encrypted_at(&scratch, "nine.age", passphrase, 9);
+        assert!(!is_encrypted_with_a_move_code(&at_nine).expect("the header reads"));
 
-        let at_eight = sealed_at(&scratch, "eight.age", passphrase, 8);
-        assert!(is_sealed_with_a_move_code(&at_eight).expect("the header reads"));
+        let at_eight = encrypted_at(&scratch, "eight.age", passphrase, 8);
+        assert!(is_encrypted_with_a_move_code(&at_eight).expect("the header reads"));
         let opened = open_with_move_code(
             &at_eight,
             zeroize::Zeroizing::new(passphrase.to_string()),
@@ -444,9 +444,13 @@ mod tests {
         assert_eq!(opened.as_str(), passphrase);
 
         let code = "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF";
-        let sealed = sealed_at(&scratch, "code.age", code, 8);
+        let encrypted = encrypted_at(&scratch, "code.age", code, 8);
         let typo = code.replacen("IUUTS", "IUUTT", 1);
-        match open_with_move_code(&sealed, zeroize::Zeroizing::new(typo), &MoveCodeFrom::Typed) {
+        match open_with_move_code(
+            &encrypted,
+            zeroize::Zeroizing::new(typo),
+            &MoveCodeFrom::Typed,
+        ) {
             Err(Error::WrongMoveCode { what, .. }) => {
                 assert_eq!(what, "group 3 of the move code has a typo");
             }

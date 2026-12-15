@@ -659,7 +659,7 @@ fn opening_lines(encryption: &Encryption, seal: &Seal<'_>, file_name: &str) -> (
         ),
         Encryption::Passphrase(_) => (
             format!("age -d {file_name} | zstd -dc | tar -x"),
-            "Each rad-backup command above asks for the passphrase this archive was sealed with."
+            "Each rad-backup command above asks for the passphrase this archive was encrypted with."
                 .to_string(),
         ),
         // KEYFILE and PASSFILE carry no angle brackets, because a pasted `<key file>` is a
@@ -962,11 +962,11 @@ mod tests {
 
     #[test]
     fn nothing_the_sidecar_offers_to_run_carries_a_shell_redirect() {
-        let sealed = Encryption::Passphrase(zeroize::Zeroizing::new("hunter2".to_string()));
+        let encrypted = Encryption::Passphrase(zeroize::Zeroizing::new("hunter2".to_string()));
         let keyed = Encryption::Recipients(vec![
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample backup@laptop".to_string(),
         ]);
-        for encryption in [Encryption::Plaintext, sealed, keyed] {
+        for encryption in [Encryption::Plaintext, encrypted, keyed] {
             let (manual, _) = opening_lines(
                 &encryption,
                 &Seal::Asked,
