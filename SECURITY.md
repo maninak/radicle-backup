@@ -30,13 +30,13 @@ This program holds an ed25519 key that cannot be rotated, revoked or reissued. E
 | `nix/module.nix` | The NixOS module hands the run the node's private key read-only, through the credential `services.radicle` already gives the node, and reads the archive passphrase as a credential too, so neither ends up in the Nix store, the unit file or the environment, and it refuses a passphrase in `environment`. The run cannot write the node's storage or reach the network, and its working files go to the unit's private `/var/tmp`, so a killed run leaves no unencrypted repository in `directory`, and its copies in `/var/tmp` go when the unit stops. It refuses a `passphraseFile` in the store, and a run with no encryption unless `plaintext` says so. |
 | `src/home.rs` | `directories_that_point_elsewhere` answers whether a symlink stands at `keys`, `node` or `storage`, the three directories a restore fills. Everything that writes follows a link at a directory, so a `keys` aimed at a directory somebody else owns is how a private key leaves the home it was restored into. |
 
-Five invariants those files exist to hold:
+Invariants:
 
-- Anything that could hold key material is **created** at `0600`, and working directories at `0700`, rather than chmodded afterwards: a key that is briefly world-readable has already been read. Windows has no mode bits, and the program says so the first time it writes such a file.
-- A restore never writes through a link at a **directory** without being told to, and never silently. Before the first write, a link at `keys`, `node` or `storage` is named, with the place it leads to, and the run asks. A link that changes after the question was answered is refused, `--yes` included. A symlink at a repository's own name inside `storage` is refused for that repository. At a **file** it writes, the link is replaced and never written through: `write_atomically` unlinks the name and creates it afresh. The `assets/restore.sh` that rides inside every archive refuses every link.
-- A passphrase is never in `argv`, never in a log, and never in a child process's environment. `RAD_PASSPHRASE` reaches `rad` alone, because `rad` is the only thing that signs with the key.
-- The only socket this program opens is the node's control socket. Everything else goes through `rad`, including the `rad sync` a restore runs to compare with the network. No telemetry, no update check, no upload.
-- `unsafe` is forbidden crate-wide, `unwrap` is a denied lint, and CI fails on either.
+1. Anything that could hold key material is **created** at `0600`, and working directories at `0700`, rather than chmodded afterwards: a key that is briefly world-readable has already been read. Windows has no mode bits, and the program says so the first time it writes such a file.
+2. A restore never writes through a link at a **directory** without being told to, and never silently. Before the first write, a link at `keys`, `node` or `storage` is named, with the place it leads to, and the run asks. A link that changes after the question was answered is refused, `--yes` included. A symlink at a repository's own name inside `storage` is refused for that repository. At a **file** it writes, the link is replaced and never written through: `write_atomically` unlinks the name and creates it afresh. The `assets/restore.sh` that rides inside every archive refuses every link.
+3. A passphrase is never in `argv`, never in a log, and never in a child process's environment. `RAD_PASSPHRASE` reaches `rad` alone, because `rad` is the only thing that signs with the key.
+4. The only socket this program opens is the node's control socket. Everything else goes through `rad`, including the `rad sync` a restore runs to compare with the network. No telemetry, no update check, no upload.
+5. `unsafe` is forbidden crate-wide, `unwrap` is a denied lint, and CI fails on either.
 
 Two checks to run:
 
