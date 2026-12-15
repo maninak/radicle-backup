@@ -437,7 +437,7 @@ fn dry_run(
     if selected.is_empty() {
         term.print(match tier {
             Tier::Identity => "  no repositories, only the identity key and its config",
-            _ => "  no repositories, only the identity key, its config and its policies",
+            _ => "  no repositories, only the identity key, its config, policies, aliases and inbox state",
         })?;
     }
     term.blank();

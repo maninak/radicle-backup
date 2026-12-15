@@ -821,7 +821,7 @@ fn reject_traversal(entry_path: &str, archive: &Path) -> Result<()> {
 /// and `~`, none of them empty, ending in `.` or naming a Windows device.
 ///
 /// Windows drops a part's trailing `.`, reads `~` in 8.3 short names and `:` as a drive or a
-/// stream, and writes `/etc/passwd` at the drive root, so each would be a second spelling there.
+/// stream, and resolves `/etc/passwd` to the drive root, so each would be a second spelling there.
 fn is_portable_entry_name(entry_path: &str) -> bool {
     entry_path
         .bytes()

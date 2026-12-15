@@ -191,7 +191,7 @@ release version:
          END { exit !hit }' CHANGELOG.md \
         || { echo "CHANGELOG.md has no '## [Unreleased]' section with anything in it. Write" \
                   "what changed there first: a release renames that heading and leaves none" \
-                  "behind, so the next change merged is what opens the next one." >&2; exit 1; }
+                  "behind, so the next change committed is what opens the next one." >&2; exit 1; }
 
     # A failure past this point puts the four files back, so the next run passes its own
     # clean-tree check
@@ -202,7 +202,7 @@ release version:
         Cargo.toml > Cargo.toml.next && mv Cargo.toml.next Cargo.toml
     # --offline, so a release bump pulls in no dependency update
     cargo update --workspace --offline
-    # [Unreleased] becomes the released heading, and the next change merged adds it back.
+    # [Unreleased] becomes the released heading, and the next change committed adds it back.
     # release.yml greps for the `## [<version>]` shape.
     awk -v v="$v" -v day="$(date -u +%F)" \
         '!done && /^## \[Unreleased\]/ { print "## [" v "] - " day; done = 1; next } { print }' \

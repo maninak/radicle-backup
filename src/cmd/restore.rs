@@ -1718,7 +1718,7 @@ impl<'a> Verdict<'a> {
         let ahead_of_a_stale_record = of_standing(Standing::ArchiveIsAheadOfAStaleRecord);
         // Taken from the second answer, because a repository one node is behind on and another
         // said nothing about reports as the unknown, and its unique work would go unnamed.
-        // Repositories at risk are left out, because `rad sync --announce` publish the divergence.
+        // Repositories at risk are left out, because `rad sync --announce` publishes the divergence.
         let ahead = reconciled
             .ahead_of_someone
             .iter()
@@ -1843,7 +1843,7 @@ fn report(
         }
         if !ahead_of_a_stale_record.is_empty() {
             // The fact without the instruction. That row may be as stale as the archive, and
-            // `rad sync --announce` on a copy the network has passed publish the divergence. The
+            // `rad sync --announce` on a copy the network has passed publishes the divergence. The
             // backup's date is printed, because it bounds how stale the row can be.
             let taken = manifest
                 .created

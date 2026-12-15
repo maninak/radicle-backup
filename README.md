@@ -279,7 +279,7 @@ For the same reason, `restore` never says a repository is up to date. To be sure
 
 `--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
 
-A repository the archive included and this run could not put back is named and costs exit `3`, the same as a diverged history: the rest of the restore stands, and the archive is untouched.
+A repository the archive included and this run could not put back is named and costs exit `3`, the same as a repository at risk of diverging: the rest of the restore stands, and the archive is untouched.
 
 ### Restoring without this tool
 

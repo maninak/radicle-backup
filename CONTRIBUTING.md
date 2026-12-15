@@ -65,7 +65,7 @@ docs: say what the state tier carries and why
 
 Maintainer only. `just release <version>` bumps `Cargo.toml` and `Cargo.lock`, renames `CHANGELOG.md`'s `## [Unreleased]` heading to the version and its date, stamps the version into `ARCHIVE-FORMAT.md`'s sample manifest and into its version-history row when that row is still marked `unreleased`, which it is only on a release that changes the format, runs `just check`, then commits and tags `v<version>`, all locally. Pushing the tag is the publish: `.github/workflows/release.yml` builds every artifact, signs the checksums, refreshes the apt repository and pushes the crate.
 
-A released changelog carries no empty `## [Unreleased]` heading. The first change merged after a release opens one, in the same commit that adds the first entry under it.
+A released changelog carries no empty `## [Unreleased]` heading. The first change committed after a release opens one, in the same commit that adds the first entry under it.
 
 ## Security
 

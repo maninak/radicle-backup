@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- `doctor` now says passed, warnings and failed, and its `unshared work` check is now called `sync status`, also in the `topic` field of `--json`. Match on `checkId`, which did not change.
 - `restore --no-reconcile` is now `restore --no-sync`, and `--scratch-dir` is now `--temp-dir`, with the variable `RAD_BACKUP_SCRATCH_DIR` now `RAD_BACKUP_TEMP_DIR`. They take their names from `rad remote add --no-sync` and `rsync --temp-dir`. The old names still work.
 - `rad backup move` now encrypts its archive with a passphrase work factor of 18 on every machine, so Grove on a phone can open it. It used to depend on the machine's speed.
 - A `move` that stops before retiring the key, because it was declined or the archive failed its check, now deletes the archive it wrote. It used to keep it and ask you to delete it. `move` now refuses an archive path that already exists, so that it does not delete an older archive at that path.

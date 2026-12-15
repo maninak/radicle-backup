@@ -94,11 +94,10 @@ fn run(cli: &Cli, term: Term) -> Result<ExitCode> {
 /// the flag nor the new variable is set, because clap reads one variable per option.
 fn global_from_env(global: &Global) -> Global {
     Global {
-        temp_dir: global.temp_dir.clone().or_else(|| {
-            std::env::var_os("RAD_BACKUP_SCRATCH_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(std::path::PathBuf::from)
-        }),
+        temp_dir: global
+            .temp_dir
+            .clone()
+            .or_else(|| std::env::var_os("RAD_BACKUP_SCRATCH_DIR").map(std::path::PathBuf::from)),
         ..global.clone()
     }
 }

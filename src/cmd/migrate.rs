@@ -230,8 +230,9 @@ fn commit(
     if args.keep_source {
         ctx.term
             .warn("--keep-source: this machine still has a usable key for your identity");
-        ctx.term
-            .detail("never run a node on both machines, or your history will diverge for good");
+        ctx.term.detail(
+            "never run a node on both machines, or the network will see your identity diverge",
+        );
     } else {
         confirm_retire(ctx, archive, code.is_some())?;
     }
