@@ -1,4 +1,4 @@
-//! The restore instructions every archive carries, filled in from its manifest.
+//! The restore instructions every archive includes, filled in from its manifest.
 //!
 //! They are rendered from the manifest alone, so a writer with no Radicle home on disk, such
 //! as a browser, writes the same documents `rad-backup` does.

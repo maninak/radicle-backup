@@ -10,7 +10,7 @@ pub fn set_dir_owner_only(path: &Path) -> Result<()> {
 }
 
 /// Copies a file that may hold key material, landing it owner-only. A missing source is
-/// skipped, because an archive of one tier does not carry what another tier would.
+/// skipped, because an archive of one tier does not include what another tier would.
 pub fn copy_secret(from: &Path, to: &Path) -> Result<()> {
     if !from.is_file() {
         return Ok(());

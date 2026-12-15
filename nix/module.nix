@@ -65,7 +65,7 @@ in
         "full"
       ];
       default = "state";
-      description = "How much to carry. See the README's \"What gets backed up\".";
+      description = "How much to include. See the README's \"What gets backed up\".";
     };
 
     keep = lib.mkOption {
@@ -221,7 +221,7 @@ in
         # file in the node's home, where `rad` would take it for a broken key
         TemporaryFileSystem = [ "${radHome}/keys" ];
         # `services.radicle` mounts config.json and the public key into the node's own
-        # namespace only, so without the same mounts the archive would carry neither. Its
+        # namespace only, so without the same mounts the archive would include neither. Its
         # other mounts are for the node's chroot and stay behind.
         BindReadOnlyPaths =
           lib.filter (

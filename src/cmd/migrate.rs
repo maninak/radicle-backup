@@ -114,7 +114,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         backup::remember(ctx, record);
     }
 
-    // The archive carries no timer, so without these lines the new machine takes no backups
+    // The archive includes no timer, so without these lines the new machine takes no backups
     // and nothing says so
     let scheduled = crate::cmd::schedule::backs_up_from_env(ctx.home.path());
     if scheduled && !args.keep_source {
@@ -155,7 +155,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
     );
     if scheduled {
         ctx.term.hint(
-            "the archive does not carry your backup timer. Run `rad backup schedule` there \
+            "the archive does not include your backup timer. Run `rad backup schedule` there \
              with the flags you used here",
         );
     }

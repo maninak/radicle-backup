@@ -312,7 +312,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
     }
     let path = destination.commit(&ctx.term)?;
 
-    // A private selection blind to visibility carried none of them, and a timer reading only
+    // A private selection blind to visibility included none of them, and a timer reading only
     // the exit status must hear about it
     let is_incomplete = dropped > 0 || sight == inventory::PrivateSight::Blind;
     // The note is stricter than the exit status, because a selection judged by refs alone
@@ -370,7 +370,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
     })
 }
 
-/// Prints what a run would carry, and how much, without writing anything.
+/// Prints what a run would include, and how much, without writing anything.
 ///
 /// The sizes are storage sizes, which over-estimate the compressed bundles. Over is the safe
 /// side of "will this fit".
@@ -420,7 +420,7 @@ fn dry_run(
     }
 
     term.headline(&format!(
-        "a {} archive, carrying {} repositories, would hold:",
+        "a {} archive, including {} repositories, would hold:",
         tier.as_str(),
         selection.as_str()
     ));
@@ -484,7 +484,7 @@ fn directory_size(path: &Path) -> (u64, usize) {
                 Ok(meta) => bytes += meta.len(),
                 Err(_) => unreadable += 1,
             },
-            // A symlink, a socket or a fifo, which the archive does not carry either
+            // A symlink, a socket or a fifo, which the archive does not include either
             Ok(_) => {}
             Err(_) => unreadable += 1,
         }
@@ -855,7 +855,7 @@ fn report(
         term.warn("the archived key has no passphrase of its own");
     }
     // A private repository left out is lost only if no peer holds it. The check reads `bundle`
-    // on `manifest.repos`, because a selected repository whose bundle failed is not carried.
+    // on `manifest.repos`, because a selected repository whose bundle failed is not included.
     let carried: BTreeSet<&str> = manifest
         .repos
         .iter()

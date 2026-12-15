@@ -60,7 +60,7 @@ pub fn run(ctx: &Ctx, args: &ArchiveArg) -> Result<()> {
             .filter(|repo| repo.bundle.is_some())
             .count();
         term.headline(&format!(
-            "{}, {carried} carried",
+            "{}, {carried} included",
             term::count(manifest.repos.len(), "repository", "repositories")
         ));
         for repo in &manifest.repos {

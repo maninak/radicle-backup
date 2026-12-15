@@ -52,7 +52,7 @@ impl Tier {
     }
 }
 
-/// Which repositories an archive was told to carry.
+/// Which repositories an archive was told to include.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RepoSelection {
@@ -249,7 +249,7 @@ pub struct RepoRecord {
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<String>,
-    /// What `HEAD` pointed at, which a bundle does not carry.
+    /// What `HEAD` pointed at, which a bundle does not include.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     pub refs: usize,

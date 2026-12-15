@@ -520,7 +520,7 @@ impl From<TierArg> for Tier {
 }
 
 impl TierArg {
-    /// The repositories each tier carries when `--repos` is not given. `state` takes the
+    /// The repositories each tier includes when `--repos` is not given. `state` takes the
     /// private ones, because the network may not hold them.
     pub fn default_repos(self) -> RepoSelection {
         match self {

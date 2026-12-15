@@ -50,7 +50,7 @@ ssh-keygen -l -f "$RAD_HOME/keys/radicle.pub"
 
 ```sh
 # All three are absent from an identity-tier archive, and node.db was only ever
-# carried if the archive was taken with --with-node-db, hence the guards.
+# included if the archive was taken with --with-node-db, hence the guards.
 [ -f node/policies.db ] && cp node/policies.db "$RAD_HOME/node/policies.db"
 [ -f node/notifications.db ] && cp node/notifications.db "$RAD_HOME/node/notifications.db"
 [ -f node/node.db ] && cp node/node.db "$RAD_HOME/node/node.db"
@@ -93,7 +93,7 @@ for bundle in repos/*.bundle; do
   # --force because the refs come from the bundle, not from a merge; fsckObjects because
   # nothing else validates a bundle's objects, and one can name a path like `.git` or `..`.
   # git reads that setting on a bundle only from 2.46: on an older one the objects go in
-  # unchecked, so check where the archive came from before trusting what it carries.
+  # unchecked, so check where the archive came from before trusting what it includes.
   git --git-dir "$RAD_HOME/storage/$rid" -c fetch.fsckObjects=true \
     fetch --quiet --force "$PWD/$bundle" 'refs/*:refs/*'
   # Only the name and DID, and asked for by name: this file is where git looks for

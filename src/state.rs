@@ -22,13 +22,13 @@ pub struct Record {
     pub bytes: u64,
     #[serde(rename = "encrypted")]
     pub is_encrypted: bool,
-    /// The repositories whose data the archive carried.
+    /// The repositories whose data the archive included.
     ///
     /// The field is `repos` on disk, so a state file written by an older version still
     /// answers `carries`. Revisit if a state file ever gains a version field.
     #[serde(default, rename = "repos")]
     pub carried: BTreeSet<String>,
-    /// Every repository the archive described, carried or not.
+    /// Every repository the archive described, included or not.
     #[serde(default)]
     pub described: BTreeSet<String>,
     /// This peer's signed refs per repository at archive time, for `diff` to compare against.

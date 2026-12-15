@@ -1,5 +1,5 @@
 # Boots a node run by nixpkgs' `services.radicle`, backs it up with `services.radicle.backup`, and
-# checks the archive carries the node's key, which that node holds only as a systemd credential,
+# checks the archive includes the node's key, which that node holds only as a systemd credential,
 # both with the key given as a file and with it, passphrase-protected, in the host's credstore.
 { pkgs, module }:
 let

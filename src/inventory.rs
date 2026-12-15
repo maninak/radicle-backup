@@ -1,4 +1,4 @@
-//! Deciding which repositories an archive carries and what it records about them.
+//! Deciding which repositories an archive includes and what it records about them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -10,11 +10,11 @@ use crate::home::Home;
 use crate::manifest::{RepoRecord, RepoSelection};
 use crate::rad::{Described, Listed, Listing, Rad};
 
-/// The repositories a run will describe and carry, worked out before anything is written.
+/// The repositories a run will describe and include, worked out before anything is written.
 pub struct Inventory {
-    /// Every repository the archive will describe, whether or not it carries its data.
+    /// Every repository the archive will describe, whether or not it includes its data.
     pub records: Vec<RepoRecord>,
-    /// The ids of the repositories whose data the archive will carry.
+    /// The ids of the repositories whose data the archive will include.
     pub selected: BTreeSet<String>,
     pub warnings: Vec<String>,
 }
@@ -167,7 +167,7 @@ pub fn collect_with_sight(
     // private selection resolves to nothing. The archive still holds the identity, so this
     // run exits 3 through `PrivateSight` and does not refuse.
     let unaided = purpose == Purpose::Archive && rad.is_none() && !stored.is_empty();
-    // `mine` carries the user's repositories and `private` describes only them
+    // `mine` includes the user's repositories and `private` describes only them
     let partly_judged = purpose == Purpose::Archive
         && own_sight == OwnSight::Partial
         && matches!(selection, RepoSelection::Mine | RepoSelection::Private);
@@ -233,7 +233,7 @@ fn undescribed_warning(
     purpose: Purpose,
     why: &str,
 ) -> String {
-    // A private selection carries them as though private, because a repository whose
+    // A private selection includes them as though private, because a repository whose
     // visibility cannot be read must not be left out for looking public
     let fate = match (count_also_selected(undescribed, selected), selection) {
         _ if purpose == Purpose::Inspection => String::new(),
@@ -274,7 +274,7 @@ fn unreadable_warning(
     )
 }
 
-/// The sentence appended when the archive does not carry the troubled repositories.
+/// The sentence appended when the archive does not include the troubled repositories.
 fn left_out(troubled: usize) -> String {
     match troubled {
         1 => " It is not in this archive.".to_string(),
@@ -282,12 +282,12 @@ fn left_out(troubled: usize) -> String {
     }
 }
 
-/// The number of troubled repositories this run carries.
+/// The number of troubled repositories this run includes.
 fn count_also_selected(troubled: &BTreeSet<String>, selected: &BTreeSet<String>) -> usize {
     troubled.intersection(selected).count()
 }
 
-/// The repositories a private-only archive carries, those whose identity document says
+/// The repositories a private-only archive includes, those whose identity document says
 /// private plus those whose document could not be read.
 ///
 /// A wrong answer here empties an archive, so the function stays pure and testable without
@@ -352,7 +352,7 @@ fn own_repository_ids(
             }
         }
     }
-    // A listing can name a repository no longer in storage, and the archive carries only what
+    // A listing can name a repository no longer in storage, and the archive includes only what
     // is there. The set keeps this check cheap at five figures of repositories.
     let stored_ids: BTreeSet<&str> = stored.iter().map(String::as_str).collect();
     mine.retain(|rid| stored_ids.contains(rid.as_str()));
@@ -585,7 +585,7 @@ mod tests {
         let nothing = BTreeSet::new();
         const GIT_SAID: &str = "fatal: not a git repository";
 
-        // `--repos seeded` carries only what is seeded, so the warning may not promise the
+        // `--repos seeded` includes only what is seeded, so the warning may not promise the
         // repository a place, nor mark the archive incomplete over it
         let undescribed = undescribed_warning(
             &troubled,
@@ -601,7 +601,7 @@ mod tests {
         assert!(!unreadable.contains("incomplete"), "{unreadable}");
 
         // `doctor` and `diff` write no archive, so neither warning may mention one, even over
-        // a repository their selection would carry
+        // a repository their selection would include
         for said in [
             undescribed_warning(
                 &troubled,
@@ -627,7 +627,7 @@ mod tests {
 
         let selected = private_selection(&records, &undescribed);
 
-        // The repository `rad` could not describe is carried, because one with no visibility
+        // The repository `rad` could not describe is included, because one with no visibility
         // reads as public and a private-only archive would then come back empty
         assert!(selected.contains("rad:zUnknown"));
         assert!(selected.contains("rad:zPrivate"));

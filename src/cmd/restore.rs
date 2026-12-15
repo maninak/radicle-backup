@@ -380,7 +380,7 @@ fn remember(
         &manifest.identity.node_id,
         is_encrypted,
     );
-    // The archive describes public repositories it did not carry. Recording those as present
+    // The archive describes public repositories it did not include. Recording those as present
     // makes the next `diff` report them as newly missing.
     let present: BTreeSet<String> = restored.iter().map(|repo| repo.rid.clone()).collect();
     record.sigrefs.retain(|rid, _| present.contains(rid));
@@ -427,7 +427,7 @@ fn prove_identity(staging: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a manifest whose DID or node id is not the key the archive carries.
+/// Refuses a manifest whose DID or node id is not the key the archive includes.
 ///
 /// The node id picks the namespace the signed-refs comparison reads. One that disagrees makes
 /// every repository "nothing to compare", and the restore exits 0 having compared nothing.
@@ -469,7 +469,7 @@ fn retire_any_displaced_key(ctx: &Ctx, staging: &Path) -> Result<()> {
 
     let here = read_did_at(&ctx.home.public_key());
     let incoming = read_did_at(&staging.join("keys/radicle.pub"));
-    // Equal DIDs prove the archive carries the key already here, so nothing is displaced, and
+    // Equal DIDs prove the archive includes the key already here, so nothing is displaced, and
     // retiring it would file a fresh copy of the key on every restore
     if let (Some(here), Some(incoming)) = (&here, &incoming)
         && here == incoming
@@ -693,7 +693,7 @@ const CONFIG_ALLOWED: &[&str] = &["user.email", "user.name"];
 /// The settings `git init` works out for itself, which a restore drops without a warning.
 ///
 /// These describe the filesystem the repository is on now, so an archive's values can only be
-/// wrong or hostile. An honest archive carries three of them, and warning on those buries the
+/// wrong or hostile. An honest archive includes three of them, and warning on those buries the
 /// warning that matters.
 ///
 /// `extensions.objectformat` stays here because a sha256 bundle already fails to unbundle into
@@ -812,7 +812,7 @@ fn shell_quoted(text: &str) -> String {
 /// What came back out of the bundles, and what did not.
 struct Restored {
     repos: Vec<RepoRecord>,
-    /// Repositories the archive carried that are not in the home now. Tracked explicitly, so a
+    /// Repositories the archive included that are not in the home now. Tracked explicitly, so a
     /// restore that lost one cannot report success.
     dropped: Vec<String>,
 }
@@ -1204,7 +1204,7 @@ where
         } else {
             match is_ancestor(head)? {
                 // The peer's head is in the archived history, so the archive holds work it
-                // lacks. A row the archive carried may be stale, since that node can pass this
+                // lacks. A row the archive included may be stale, since that node can pass this
                 // copy without a word, so only a fresh row earns "push this first".
                 Answer::Yes => match origin {
                     Origin::AnnouncedSinceRestore => {
@@ -1324,7 +1324,7 @@ const GOSSIP_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 /// What other nodes have told this one they hold, after a moment for them to say it.
 ///
 /// A refs announcement arrives on its own schedule after `rad sync --fetch` returns, and a
-/// read made at once sees only what the archive carried. The wait is flat because a peer that
+/// read made at once sees only what the archive included. The wait is flat because a peer that
 /// agrees writes no row, so nothing ever signals that the answers are in.
 fn what_others_hold(ctx: &Ctx, node_id: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
     ctx.term.step(&format!(
@@ -1919,7 +1919,7 @@ fn report(
     // scheduled restore exiting 0 over it is the last anyone hears. Under `--no-sync` the
     // same standings are what the user asked for.
     let unchecked = reconciled.wanted == NetworkCheck::Wanted && !not_checked.is_empty();
-    // A repository or policy the archive carried and the home did not get also fails the check
+    // A repository or policy the archive included and the home did not get also fails the check
     Ok(
         if at_risk.is_empty() && dropped.is_empty() && policies_missed.is_empty() && !unchecked {
             std::process::ExitCode::SUCCESS
@@ -2561,7 +2561,7 @@ mod tests {
                 ("user.email".to_string(), "maninak@z6MkvAFB".to_string()),
             ]
         );
-        // An honest archive carries exactly these, so a warning here would fire on every
+        // An honest archive includes exactly these, so a warning here would fire on every
         // repository of every recovery
         assert!(allowed.dropped.is_empty(), "{:?}", allowed.dropped);
     }

@@ -53,7 +53,7 @@ mkdir -p "$RAD_HOME/keys" "$RAD_HOME/node" "$RAD_HOME/storage"
 (umask 077 && cp keys/radicle "$RAD_HOME/keys/radicle")
 cp keys/radicle.pub "$RAD_HOME/keys/radicle.pub"
 chmod 644 "$RAD_HOME/keys/radicle.pub"
-# An archive may carry no config.json, and under `set -e` a bare `cp` would abort the
+# An archive may include no config.json, and under `set -e` a bare `cp` would abort the
 # restore after the key had landed
 [ -f config.json ] && cp config.json "$RAD_HOME/config.json"
 
@@ -61,7 +61,7 @@ chmod 644 "$RAD_HOME/keys/radicle.pub"
 [ -f node/notifications.db ] && cp node/notifications.db "$RAD_HOME/node/notifications.db"
 [ -f node/node.db ] && cp node/node.db "$RAD_HOME/node/node.db"
 
-# Whether the archive carries any repositories, so an identity-only restore skips the git
+# Whether the archive includes any repositories, so an identity-only restore skips the git
 # warning below
 bundles=""
 for bundle in repos/*.bundle; do
@@ -199,7 +199,7 @@ esac
 if [ -f node/policies.db ]; then
 	say "restored the identity, its policies and $counted"
 else
-	say "restored the identity and $counted; this archive carried no policies"
+	say "restored the identity and $counted. This archive included no policies"
 fi
 # The home as one shell word, so a pasted command survives a `'` in the path
 home_word="RAD_HOME='$(printf '%s' "$RAD_HOME" | sed "s/'/'\\\\''/g")'"

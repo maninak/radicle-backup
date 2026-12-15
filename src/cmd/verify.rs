@@ -339,7 +339,7 @@ fn check_unpacked_home(
 /// The check over the archived repositories, passed only when every one opened with work in
 /// it.
 ///
-/// Returns `None` when the archive carries no repository.
+/// Returns `None` when the archive includes no repository.
 fn repositories_check(opened: usize, carried: usize) -> Option<(CheckId, String, bool)> {
     if carried == 0 {
         return None;

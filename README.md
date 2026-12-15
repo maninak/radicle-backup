@@ -21,7 +21,7 @@ rad backup move <output-path>   # move everything to a new computer
 
 Beyond copying files:
 
-- The default archive carries what the network will not hand back and skips what it will: a public repository is on other nodes, a private one is by default nowhere else at all. A default archive is usually KiBs to MiBs. Large private repositories make it bigger.
+- The default archive includes what the network will not hand back and skips what it will: a public repository is on other nodes, a private one is by default nowhere else at all. A default archive is usually KiBs to MiBs. Large private repositories make it bigger.
 - Already running borg or restic? `rad backup --stdout` writes the archive to their stdin.
 - `restore` compares every restored repository with the network before handing control back, because pushing on top of stale signed refs makes your own peer history diverge for good.
 - An archive is `tar` inside `zstd` inside optional `age`, with recovery instructions and a shell script inside it: `tar`, `zstd` and (when encrypted) `age` open it, and `git` and a POSIX shell put it back, without this tool.
@@ -100,7 +100,7 @@ rad backup --repos all --stop-node      # everything in storage, with the node s
 rad backup --stdout | ssh backup-host 'cat > radicle.tar.zst.age'   # straight to somewhere else
 rad backup --keep 7                     # delete this identity's older archives, keep the newest 7
 
-rad backup --dry-run                    # what it would carry, and roughly how big, writing nothing
+rad backup --dry-run                    # what it would include, and roughly how big, writing nothing
 rad backup schedule --output ~/backups  # take one automatically on a systemd user timer
 
 rad backup doctor                       # what you would lose right now
@@ -159,7 +159,7 @@ Script against `rad-backup` itself. For example, `rad-backup diff || rad-backup`
 
 Three tiers, each a superset of the one above it. The default is `state`.
 
-| Tier | Carries | Size | For |
+| Tier | Includes | Size | For |
 |---|---|---|---|
 | `identity` | Keys and `config.json` | ~1 KiB | The absolute minimum. Everything else can be rebuilt from the network, slowly. |
 | `state` *(default)* | ...plus seeding and following policies, aliases, inbox state, an inventory of every repository, and your private repositories | KiBs to MiBs | Daily use. |
@@ -279,7 +279,7 @@ For the same reason, `restore` never says a repository is up to date. To be sure
 
 `--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
 
-A repository the archive carried and this run could not put back is named and costs exit `3`, the same as a diverged history: the rest of the restore stands, and the archive is untouched.
+A repository the archive included and this run could not put back is named and costs exit `3`, the same as a diverged history: the rest of the restore stands, and the archive is untouched.
 
 ### Restoring without this tool
 
