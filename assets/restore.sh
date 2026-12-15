@@ -48,13 +48,13 @@ done
 say "restoring into $RAD_HOME"
 mkdir -p "$RAD_HOME/keys" "$RAD_HOME/node" "$RAD_HOME/storage"
 
-# The identity. The umask applies before the bytes land, so the key is never readable by
+# The identity. The umask applies before the bytes are written, so the key is never readable by
 # anyone else.
 (umask 077 && cp keys/radicle "$RAD_HOME/keys/radicle")
 cp keys/radicle.pub "$RAD_HOME/keys/radicle.pub"
 chmod 644 "$RAD_HOME/keys/radicle.pub"
 # An archive may include no config.json, and under `set -e` a bare `cp` would abort the
-# restore after the key had landed
+# restore after the key had been written
 [ -f config.json ] && cp config.json "$RAD_HOME/config.json"
 
 [ -f node/policies.db ] && cp node/policies.db "$RAD_HOME/node/policies.db"

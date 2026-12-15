@@ -67,7 +67,7 @@ impl Destination {
                 committed,
             } => {
                 // `Write::flush` on a `File` is a no-op, so without `sync_all` the rename
-                // can land before the bytes and a crash leaves an empty finished file. The
+                // can reach the disk before the bytes and a crash leaves an empty finished file. The
                 // handle is writable, because Windows refuses to flush a read-only one.
                 std::fs::OpenOptions::new()
                     .write(true)

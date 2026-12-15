@@ -144,7 +144,7 @@ fn settle_directories_that_point_elsewhere(ctx: &Ctx) -> Result<Vec<Settled>> {
         });
     }
     ctx.term.detail(&format!(
-        "anything restored through a symlink lands where it leads, not in {}",
+        "anything restored through a symlink ends up where it leads, not in {}",
         ctx.home.path().display()
     ));
     if ctx.term.confirm("restore through them anyway?")? {
@@ -1603,7 +1603,7 @@ fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
     }
     ctx.term.step("replaying policies through rad");
 
-    // `policies.json` is unvouched for, and an id with a leading `-` would land in argv as a
+    // `policies.json` is unvouched for, and an id with a leading `-` would end up in argv as a
     // flag. Such a row is skipped and named, because one lost decision is cheaper than
     // abandoning the rest of the replay.
     let mut skipped = Vec::new();

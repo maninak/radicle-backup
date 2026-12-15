@@ -81,7 +81,7 @@ echo "compiling the C for $target with $CC_wasm32_unknown_unknown and $AR_wasm32
 
 # The library leaves the randomness source to whoever builds it, so a throwaway crate picks the
 # one a browser uses. The build must stay inside the committed lock, because only its crates
-# have passed the dependency-age gate.
+# have passed the dependency-age check.
 probe=target/wasm-check
 mkdir -p "$probe"
 cat >"$probe/Cargo.toml" <<'EOF'

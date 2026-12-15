@@ -774,7 +774,7 @@ fn an_archive_that_lost_a_byte_fails_verification_instead_of_restoring_quietly()
     std::fs::write(&archive, &bytes).expect("the archive is writable");
 
     // Verify exits 1 when zstd cannot decode the damage, and 3 when a digest disagrees.
-    // Which one depends on where the flip lands, and the archive differs on every run.
+    // Which one depends on where the flip falls, and the archive differs on every run.
     let ran = fixture.run(&["verify", &archive.to_string_lossy()], &fixture.home());
     assert!(
         matches!(ran.status.code(), Some(1 | 3)),
@@ -1904,7 +1904,7 @@ fn restoring_over_another_identity_keeps_the_key_it_displaces() {
         std::fs::read_to_string(occupied.join("keys/DISPLACED.txt")).expect("the note is readable");
     assert!(note.contains("radicle.retired.pub"), "{note}");
 
-    // The restore landed, so the exit above is no refusal reported as success
+    // The restore succeeded, so the exit above is no refusal reported as success
     assert_eq!(
         std::fs::read(occupied.join("keys/radicle")).expect("the restored key is readable"),
         std::fs::read(fixture.home().join("keys/radicle")).expect("the archived key is readable")
@@ -2413,7 +2413,7 @@ fn the_shipped_script_and_this_tool_rebuild_the_same_home() {
     assert_eq!(
         mode(&by_tool.join("keys/radicle")) & 0o777,
         mode(&by_script.join("keys/radicle")) & 0o777,
-        "the private key lands at different modes"
+        "the private key ends up at different modes"
     );
 
     let storage = |home: &Path| {

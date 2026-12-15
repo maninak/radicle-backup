@@ -117,7 +117,7 @@ fn render(sheet: Sheet<'_>) -> String {
     fill(
         SHEET_TEMPLATE,
         &[
-            // The alias may come verbatim out of another person's archive, and it lands in a
+            // The alias may come verbatim out of another person's archive, and it ends up in a
             // page the user opens in a browser next to their private key
             ("ALIAS", &escape(sheet.alias)),
             ("DID", sheet.did),

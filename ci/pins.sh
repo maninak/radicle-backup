@@ -28,7 +28,7 @@ pins=$((pins + 1))
 boundary=$(found 'FSCK_ON_A_BUNDLE_SINCE: \(u32, u32\) = \([0-9]+, [0-9]+\)' src/git.rs)
 boundary=$(echo "$boundary" | grep -oE '[0-9]+, [0-9]+' || [ $? -eq 1 ])
 if [ -z "$boundary" ]; then
-	echo "src/git.rs no longer spells FSCK_ON_A_BUNDLE_SINCE the way this gate reads it" |
+	echo "src/git.rs no longer spells FSCK_ON_A_BUNDLE_SINCE the way this check reads it" |
 		complain
 	exit 1
 fi
@@ -66,7 +66,7 @@ pins=$((pins + 1))
 allowed=$(found 'CONFIG_ALLOWED: &\[&str\] = &\[[^]]*\]' src/cmd/restore.rs |
 	grep -oE '"[a-z.]+"' | tr -d '"' | sort | tr '\n' ' ')
 if [ -z "$allowed" ]; then
-	echo "src/cmd/restore.rs no longer spells CONFIG_ALLOWED the way this gate reads it" |
+	echo "src/cmd/restore.rs no longer spells CONFIG_ALLOWED the way this check reads it" |
 		complain
 	exit 1
 fi
@@ -86,7 +86,7 @@ pins=$((pins + 1))
 defined=$(found '^fn check_[a-z_]+' src/cmd/doctor.rs | grep -c '' || [ $? -eq 1 ])
 asked=$(found 'report\["total"\], [0-9]+' tests/end_to_end.rs | grep -oE '[0-9]+$' || [ $? -eq 1 ])
 if [ -z "$asked" ] || [ "$defined" -eq 0 ]; then
-	echo "the doctor check count is no longer written where this gate reads it: $defined" \
+	echo "the doctor check count is no longer written where this check reads it: $defined" \
 		"definitions, '$asked' asked of the real command" | complain
 	exit 1
 fi
@@ -100,7 +100,7 @@ fi
 pins=$((pins + 1))
 recipe=$(found 'just check +# [^|]*' README.md)
 if [ -z "$recipe" ]; then
-	echo "README.md no longer shows the 'just check' line this gate reads" | complain
+	echo "README.md no longer shows the 'just check' line this check reads" | complain
 	exit 1
 fi
 # Both are read out the same way, because a search for one sentence inside the other passes
@@ -111,8 +111,8 @@ if [ "$(found 'just check +# [^|]*' CONTRIBUTING.md)" != "$recipe" ]; then
 	wrong=1
 fi
 
-# The gates, in the order the `check` recipe and the workflow's test job each run them. A gate
-# only one side runs lands broken on whichever side nobody ran.
+# The checks, in the order the `check` recipe and the workflow's test job each run them. A check
+# only one side runs ends up broken on whichever side nobody ran.
 pins=$((pins + 1))
 recipe_gates=$(grep -m1 '^check:' justfile | tr ' ' '\n' | sed 's/:$//' |
 	while read -r name; do
@@ -121,13 +121,13 @@ recipe_gates=$(grep -m1 '^check:' justfile | tr ' ' '\n' | sed 's/:$//' |
 workflow_gates=$(found '^ *run: ci/[a-z-]+\.sh$' .github/workflows/ci.yml |
 	sed 's|.*run: ci/||; s|\.sh$||')
 if [ -z "$recipe_gates" ] || [ -z "$workflow_gates" ]; then
-	echo "neither the justfile nor the workflow names a gate this can read, so which gates" \
+	echo "neither the justfile nor the workflow names a check this can read, so which checks" \
 		"each side runs went unchecked" | complain
 	exit 1
 fi
 if [ "$recipe_gates" != "$workflow_gates" ]; then
 	echo "'just check' runs [$(echo "$recipe_gates" | tr '\n' ' ')] and the workflow runs" \
-		"[$(echo "$workflow_gates" | tr '\n' ' ')]. A gate only one side runs lands broken" \
+		"[$(echo "$workflow_gates" | tr '\n' ' ')]. A check only one side runs ends up broken" \
 		"on whichever side nobody ran." | complain
 	wrong=1
 fi
@@ -138,7 +138,7 @@ fi
 pins=$((pins + 1))
 built=$(found '"rad [^"]*"' assets/RESTORE.md)
 if [ -z "$built" ]; then
-	echo "assets/RESTORE.md no longer builds a rad command the way this gate reads it, so" \
+	echo "assets/RESTORE.md no longer builds a rad command the way this check reads it, so" \
 		"whether those commands quote what the archive put in them went unchecked" | complain
 	exit 1
 fi
@@ -172,7 +172,7 @@ for pair in "run settle_directories_that_point_elsewhere" \
 	if ! echo "$body" | grep -q "$asks("; then
 		echo "src/cmd/restore.rs::$asked_in no longer calls $asks. A link planted while a big" \
 			"archive unpacks is followed by whatever writes next, and the key or the" \
-			"repositories land outside the home. The two later looks must REFUSE and not ask:" \
+			"repositories end up outside the home. The two later looks must REFUSE and not ask:" \
 			"nobody can consent to a link that appeared under a running restore." | complain
 		wrong=1
 	fi
@@ -180,7 +180,7 @@ done
 
 # A pin that stopped running reports nothing, so the count of pins run is checked too
 if [ "$pins" -ne 8 ]; then
-	echo "$pins pins ran, not the 8 this gate has. One was lost rather than deleted." | complain
+	echo "$pins pins ran, not the 8 this check has. One was lost rather than deleted." | complain
 	wrong=1
 fi
 exit "$wrong"

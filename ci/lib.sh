@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 #
-# Sourced by every gate here, so it carries a `shell` directive in place of a shebang
+# Sourced by every check here, so it carries a `shell` directive in place of a shebang
 
 # Prefixes each line with `::error::` under GitHub Actions, raising it as a job annotation
 complain() {
@@ -13,7 +13,7 @@ complain() {
 
 # Every tracked Rust file, or a refusal.
 #
-# An empty list means the checkout is unreadable, and a gate reading zero files reports a pass.
+# An empty list means the checkout is unreadable, and a check reading zero files reports a pass.
 # `core.quotePath=false` keeps git from quoting a non-ascii path, which drops it from the `.rs`
 # match. A path with whitespace is refused, because every caller splits this list on it.
 rust_sources() {
@@ -25,7 +25,7 @@ rust_sources() {
 	spaced=$(printf '%s\n' "$sources" | grep '[[:space:]]' || [ $? -eq 1 ])
 	if [ -n "$spaced" ]; then
 		printf '%s\n' "$spaced" |
-			sed 's/^/a tracked path has whitespace in it, which every gate here splits on: /' |
+			sed 's/^/a tracked path has whitespace in it, which every check here splits on: /' |
 			complain
 		exit 1
 	fi

@@ -13,10 +13,10 @@ Open an issue for anything that changes behaviour, adds a flag or touches the ar
 ## The bar
 
 ```sh
-just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin gates, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
+just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
 ```
 
-CI runs those ten on Linux, the shell gates among them out of `ci/` so that the recipe and the workflow cannot drift apart, and the formatting, clippy and test steps also on macOS and Windows, plus an MSRV check, a two-pass reproducibility check, `nix build --rebuild`, a NixOS VM test of the module, a Debian package built and linted, and the advisory, action-pin and dependency-age gates. Builds of the cross-compiled release targets run on every push to master and on a tag, not on a pull request. A pull request is ready when CI is green and the change carries a test that would have failed without it.
+CI runs those ten on Linux, the shell checks among them out of `ci/` so that the recipe and the workflow cannot drift apart, and the formatting, clippy and test steps also on macOS and Windows, plus an MSRV check, a two-pass reproducibility check, `nix build --rebuild`, a NixOS VM test of the module, a Debian package built and linted, and the advisory, action-pin and dependency-age checks. Builds of the cross-compiled release targets run on every push to master and on a tag, not on a pull request. A pull request is ready when CI is green and the change carries a test that would have failed without it.
 
 **Every bug fix gets a test that would have caught the bug.** Prove it is not vacuous: flip what it asserts, watch it go red, put it back.
 
@@ -65,7 +65,7 @@ docs: say what the state tier carries and why
 
 Maintainer only. `just release <version>` bumps `Cargo.toml` and `Cargo.lock`, renames `CHANGELOG.md`'s `## [Unreleased]` heading to the version and its date, stamps the version into `ARCHIVE-FORMAT.md`'s sample manifest and into its version-history row when that row is still marked `unreleased`, which it is only on a release that changes the format, runs `just check`, then commits and tags `v<version>`, all locally. Pushing the tag is the publish: `.github/workflows/release.yml` builds every artifact, signs the checksums, refreshes the apt repository and pushes the crate.
 
-A released changelog carries no empty `## [Unreleased]` heading. The first change to land after a release opens one, in the same commit that adds the first entry under it.
+A released changelog carries no empty `## [Unreleased]` heading. The first change merged after a release opens one, in the same commit that adds the first entry under it.
 
 ## Security
 

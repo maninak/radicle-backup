@@ -69,7 +69,7 @@ jobs:
         if: ${{ !inputs.skip_dependency_age }}
         run: ./.github/check-lockfile-age.py --all
 
-      # The advisories job gates master, but a tag can sit on a commit it never ran on, and
+      # The advisories job checks master, but a tag can sit on a commit it never ran on, and
       # crates.io cannot take a publish back. Same pin as ci.yml.
       - name: Advisories
         run: |

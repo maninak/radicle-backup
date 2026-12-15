@@ -830,7 +830,7 @@ pub fn read_move_code(
 
 /// Asks for a line and shows it as it is typed.
 ///
-/// The line lands in a buffer sized once and never regrown, so no copy of it is left behind
+/// The line ends up in a buffer sized once and never regrown, so no copy of it is left behind
 /// unwiped. A line longer than the buffer is cut, and a code that long fails its check anyway.
 #[cfg(feature = "cli")]
 fn prompt_in_clear(prompt: &str) -> Result<Zeroizing<String>> {

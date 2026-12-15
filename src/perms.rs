@@ -9,7 +9,7 @@ pub fn set_dir_owner_only(path: &Path) -> Result<()> {
     set_mode(path, MODE_DIR)
 }
 
-/// Copies a file that may hold key material, landing it owner-only. A missing source is
+/// Copies a file that may hold key material, writing it owner-only. A missing source is
 /// skipped, because an archive of one tier does not include what another tier would.
 pub fn copy_secret(from: &Path, to: &Path) -> Result<()> {
     if !from.is_file() {
@@ -19,7 +19,7 @@ pub fn copy_secret(from: &Path, to: &Path) -> Result<()> {
     write_atomically(to, &bytes, MODE_SECRET)
 }
 
-/// Copies a file that holds nothing secret, landing it at the mode `rad` gives it in a home.
+/// Copies a file that holds nothing secret, writing it at the mode `rad` gives it in a home.
 /// The staging copy sat owner-only beside a private key, and that mode must not carry over.
 pub fn copy_doc(from: &Path, to: &Path) -> Result<()> {
     if !from.is_file() {
@@ -242,7 +242,7 @@ pub(crate) mod tests {
         let scratch = crate::key::tests::TestScratch::create("perms-sweeps-up");
         let path = scratch.path_of("radicle");
         write_atomically(&path, b"the identity being restored", MODE_SECRET)
-            .expect("the write lands");
+            .expect("the write succeeds");
 
         assert_eq!(
             std::fs::read(&path).expect("the new content is readable"),
@@ -273,8 +273,8 @@ pub(crate) mod tests {
         let scratch = crate::key::tests::TestScratch::create("perms-carries-the-mode");
         let secret = scratch.path_of("radicle");
         let doc = scratch.path_of("config.json");
-        write_atomically(&secret, b"a key", MODE_SECRET).expect("the key lands");
-        write_atomically(&doc, b"{}", MODE_DOC).expect("the config lands");
+        write_atomically(&secret, b"a key", MODE_SECRET).expect("the key is written");
+        write_atomically(&doc, b"{}", MODE_DOC).expect("the config is written");
 
         let mode_of = |path: &std::path::Path| {
             std::fs::metadata(path)

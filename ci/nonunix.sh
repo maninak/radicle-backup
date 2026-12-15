@@ -24,7 +24,7 @@ fi
 # leaves them. An existing copy is a killed run's originals and is never cleared, because
 # saving the rewritten tree over it would make the trap restore the mangled files for good.
 if [ -e "$saved" ]; then
-	echo "$saved is already there, which means a run of this gate was killed before it could" \
+	echo "$saved is already there, which means a run of this check was killed before it could" \
 		"put the tree back. Those are your originals and this tree is the rewritten one:" \
 		"compare them, copy back what you want, and remove that directory before running" \
 		"this again. For tracked files 'git checkout -- src tests' is the same thing." |
@@ -48,7 +48,7 @@ for file in $files; do
 done
 
 # Any other spelling of unix (`any(unix, windows)`, `cfg!(unix)`, `target_family`) survives the
-# rewrite and stays true here, so the gate refuses to report a platform it did not simulate
+# rewrite and stays true here, so the check refuses to report a platform it did not simulate
 # shellcheck disable=SC2086
 missed=$(grep -nE '(#\[cfg|cfg!|cfg_attr)[^]]*[^a-z_]unix' $files |
 	grep -v 'cfg(all(unix, any()))' || [ $? -eq 1 ])

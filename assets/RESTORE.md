@@ -13,7 +13,7 @@ export RAD_HOME="${RAD_HOME:-$HOME/.radicle}"
 # there is nothing to overwrite. `-L` as well as `-e`, because a dangling symlink at the
 # key's name is not a file and `cp` follows it. And the three directories the steps below
 # fill, because `mkdir -p` and `git init` walk through a link at a directory without a word,
-# and the key, the databases and the repositories then land wherever it points, under
+# and the key, the databases and the repositories then end up wherever it points, under
 # whatever permissions were already there. Paste this whole block: a warning on its own would
 # not stop the lines below it from running.
 if [ -e "$RAD_HOME/keys/radicle" ] || [ -L "$RAD_HOME/keys/radicle" ]; then
@@ -137,7 +137,7 @@ So, for every repository you restored and intend to write to:
 rad sync <rid> --fetch     # get what the network has
 ```
 
-A fetch will not bring your own newer refs back: to a node that already has the repository it is a pull, and a pull ignores your own key. If you suspect this archive is behind, clone the repository into an empty home and look at what the network holds under your peer id before you write. `rad-backup restore` does that comparison for you, from what other nodes have announced. It compares after restoring, not before, so it names every repository where another node holds newer work of yours than this archive, and exits 3. That is a warning to read before you write, not a gate that stopped anything.
+A fetch will not bring your own newer refs back: to a node that already has the repository it is a pull, and a pull ignores your own key. If you suspect this archive is behind, clone the repository into an empty home and look at what the network holds under your peer id before you write. `rad-backup restore` does that comparison for you, from what other nodes have announced. It compares after restoring, not before, so it names every repository where another node holds newer work of yours than this archive, and exits 3. That is a warning to read before you write, not a refusal that stopped anything.
 
 ## 5. One node, one key
 

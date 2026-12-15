@@ -214,7 +214,7 @@ pub fn run(ctx: &Ctx, args: &Doctor) -> Result<std::process::ExitCode> {
     })
 }
 
-/// How many checks landed in each verdict.
+/// How many checks ended up in each verdict.
 struct Tally {
     passed: usize,
     warned: usize,

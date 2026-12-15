@@ -141,7 +141,7 @@ Taking the default archive of a home with four repositories, two of them private
   check it: rad-backup verify ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 
-The two private repositories were saved. The two public ones are on other nodes, so they were left out. A plain-text note lands beside every archive as `<name>.README.txt`, saying what the file is and how to open it, for whoever finds it without this tool.
+The two private repositories were saved. The two public ones are on other nodes, so they were left out. A plain-text note is written beside every archive as `<name>.README.txt`, saying what the file is and how to open it, for whoever finds it without this tool.
 
 ### Exit codes
 
@@ -244,7 +244,7 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ! if the machine this archive came from still runs its node, stop it before you run `rad node start`
 ```
 
-Everything is unpacked into a staging directory first and every digest is checked before a single byte lands in the home, so a truncated or tampered archive cannot leave you with half an identity.
+Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
 
 A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites existing data and names what it replaces. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled. The comparison at the end needs a node, so `restore` starts one if needed and stops it again.
 
@@ -474,7 +474,7 @@ Without default features it has no command line, no SQLite and no file system ac
 ## Development
 
 ```sh
-just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin gates, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
+just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
 ```
 
 The integration suite in `tests/` builds a Radicle home from a fixed mnemonic, takes real archives of it, restores them into a second home and compares the two byte for byte. It needs `git`, and `jq` for the leg that runs the shipped `restore.sh`, which is skipped with a note on a machine without one.

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-# Seven naming and gating rules over the Rust tree, each proved able to fail before it runs
+# Seven naming and `cfg` rules over the Rust tree, each proved able to fail before it runs
 
 set -eu
 

@@ -91,13 +91,13 @@ pub fn restore(ctx: &Ctx, alias: Option<&str>) -> Result<()> {
 
     std::fs::create_dir_all(home.keys_dir()).map_err(|e| Error::io(home.keys_dir(), e))?;
     set_dir_owner_only(home.path())?;
-    // `keys/` is tightened before the key lands in it, because `create_dir_all` takes the
+    // `keys/` is tightened before the key is written in it, because `create_dir_all` takes the
     // umask and leaves the directory world-listable on a default one
     set_dir_owner_only(&home.keys_dir())?;
     write_owner_only(&home.secret_key(), openssh.as_bytes())?;
     // `fs::write` follows a symlink at the name and truncates its target. `write_atomically`
     // unlinks first, so a link there is replaced and its target left alone, and the file
-    // lands at `0644` whatever the umask.
+    // ends up at `0644` whatever the umask.
     write_atomically(
         &home.public_key(),
         identity.to_openssh()?.as_bytes(),

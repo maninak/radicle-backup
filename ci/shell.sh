@@ -9,8 +9,8 @@ set -eu
 
 if ! command -v shellcheck > /dev/null; then
 	echo "shellcheck is not installed, so the shell scripts went unchecked. This recipe is" \
-		"what CI runs and CI has it, so it refuses rather than skipping: a gate that passes" \
-		"by not running is the one thing worse than no gate. 'apt install shellcheck', or" \
+		"what CI runs and CI has it, so it refuses rather than skipping: a check that passes" \
+		"by not running is the one thing worse than no check. 'apt install shellcheck', or" \
 		"'brew install shellcheck'." | complain
 	exit 1
 fi

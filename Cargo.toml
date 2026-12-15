@@ -105,7 +105,7 @@ zstd = "0.14.3"
 
 # `ci/wasm.sh` builds the library for a browser, where getrandom needs its `js` source. Listed
 # only so Cargo.lock holds those crates, because the wasm build may use no crate the
-# dependency-age gate has not seen.
+# dependency-age check has not seen.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { version = "0.2.17", features = ["js"] }
 
@@ -154,7 +154,7 @@ assets = [
     ["packaging/generated/rad-backup.fish", "usr/share/fish/vendor_completions.d/rad-backup.fish", "644"],
     ["packaging/generated/_rad-backup", "usr/share/zsh/vendor-completions/", "644"],
     # User units, installed and left disabled, because a package must not start copying a
-    # private key the moment it lands. The `cargo-deb` systemd-units integration enables
+    # private key the moment it is written. The `cargo-deb` systemd-units integration enables
     # system units. The user runs `systemctl --user enable --now rad-backup.timer`.
     ["packaging/systemd/rad-backup.service", "usr/lib/systemd/user/", "644"],
     ["packaging/systemd/rad-backup.timer", "usr/lib/systemd/user/", "644"],

@@ -46,7 +46,7 @@ done < <(
     | awk '{print $1, $2, $3}' FS='[: ]' OFS=' '
 )
 
-# A gate that examined nothing fails, because a glob matching no file would otherwise pass
+# A check that examined nothing fails, because a glob matching no file would otherwise pass
 if [ "$seen" -eq 0 ]; then
   echo "no \`uses:\` found under .github, so this check verified nothing" >&2
   exit 1

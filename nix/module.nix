@@ -171,7 +171,7 @@ in
       # A switch to a new configuration during a run must not kill it and start it over
       restartIfChanged = false;
       # An unmounted backup disk would leave an empty directory on the disk being protected,
-      # and the archive would land there
+      # and the archive would end up there
       unitConfig.RequiresMountsFor = [ cfg.directory ];
       path = [ pkgs.gitMinimal ];
       environment =

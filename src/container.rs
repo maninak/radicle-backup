@@ -497,7 +497,7 @@ impl Walker {
             ))
         })?;
         reject_traversal(name, &self.label)?;
-        // Two entries that land on one file would let a first pass vouch for bytes it never
+        // Two entries that resolve to one file would let a first pass vouch for bytes it never
         // compared with the record
         if let Some(first) = self.names.first_spelling(name) {
             return Err(self.not_an_archive(repeated(first, name)));
@@ -821,7 +821,7 @@ fn reject_traversal(entry_path: &str, archive: &Path) -> Result<()> {
 /// and `~`, none of them empty, ending in `.` or naming a Windows device.
 ///
 /// Windows drops a part's trailing `.`, reads `~` in 8.3 short names and `:` as a drive or a
-/// stream, and lands `/etc/passwd` at the drive root, so each would be a second spelling there.
+/// stream, and writes `/etc/passwd` at the drive root, so each would be a second spelling there.
 fn is_portable_entry_name(entry_path: &str) -> bool {
     entry_path
         .bytes()
@@ -1223,7 +1223,7 @@ mod tests {
         );
         assert!(
             std::fs::symlink_metadata(into.join("keys/radicle")).is_err(),
-            "an entry landed from a symlink header"
+            "an entry was written from a symlink header"
         );
         assert_eq!(
             std::fs::read(&outside).expect("the target survives"),
@@ -1351,7 +1351,7 @@ mod tests {
                 ..
             })
         ));
-        // Nothing else may start while the entry is open, or its bytes would land inside it
+        // Nothing else may start while the entry is open, or its bytes would end up inside it
         assert!(matches!(
             writer.add_bytes("other", b"x", MODE_DOC),
             Err(Error::Refused { what, .. }) if what.contains("is still being written")
