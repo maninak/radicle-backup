@@ -324,7 +324,7 @@ fn taken_by_name(name: &str, short: &str) -> Option<jiff::Timestamp> {
     }
     let taken = jiff::civil::DateTime::strptime(STAMP_FORMAT, stamp)
         .ok()?
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .ok()?
         .timestamp();
     // The stamp must round-trip through `file_stamp`, so a lenient parse cannot widen a match

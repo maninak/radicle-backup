@@ -4,7 +4,7 @@
 # Only that build denies them (Cargo.toml `[lints.clippy]`, `src/lib.rs`).
 disallowed-methods = [
     "jiff::Timestamp::now",
-    "jiff::Zoned::now",
+    "jiff::ZonedDateTime::now",
     "std::env::args",
     "std::env::args_os",
     "std::env::current_dir",

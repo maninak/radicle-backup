@@ -53,7 +53,7 @@ clap_complete = { version = "4.6.11", optional = true }
 # its `RAD_BACKUP_*` lines
 clap_mangen = { version = "0.3.2", features = ["env"], optional = true }
 hex = "0.4.3"
-jiff = "0.2.38"
+jiff = "1.1.0"
 qrcode = { version = "0.14.1", optional = true }
 rpassword = { version = "7.5.4", optional = true }
 rusqlite = { version = "0.42.0", features = ["bundled", "backup"], optional = true }
