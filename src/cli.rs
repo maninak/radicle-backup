@@ -165,9 +165,10 @@ pub struct Global {
         long,
         global = true,
         value_name = "PATH",
-        env = "RAD_BACKUP_SCRATCH_DIR"
+        alias = "scratch-dir",
+        env = "RAD_BACKUP_TEMP_DIR"
     )]
-    pub scratch_dir: Option<PathBuf>,
+    pub temp_dir: Option<PathBuf>,
 
     /// Read the archive passphrase from a file instead of asking for it.
     ///
@@ -413,8 +414,8 @@ pub struct Restore {
     /// repository into a new, empty RAD_HOME to check what the network holds.
     ///
     /// Without this flag, a restore that could not do the comparison exits 3.
-    #[arg(long)]
-    pub no_reconcile: bool,
+    #[arg(long, alias = "no-reconcile")]
+    pub no_sync: bool,
 
     /// Re-apply seeding and follow policies with `rad` commands instead of copying the policy
     /// database. Use this when the installed Radicle cannot read the archived database.

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::CommandFactory;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, Global};
 use crate::cmd::Ctx;
 use crate::error::Result;
 use crate::home::Home;
@@ -72,7 +72,7 @@ fn run(cli: &Cli, term: Term) -> Result<ExitCode> {
     let ctx = Ctx {
         term,
         home: Home::from_env(cli.global.home.clone())?,
-        global: cli.global.clone(),
+        global: global_from_env(&cli.global),
     };
 
     let outcome = dispatch(&ctx, cli);
@@ -88,6 +88,19 @@ fn run(cli: &Cli, term: Term) -> Result<ExitCode> {
         ctx.term.warn(&db::schema_drift_warning(drift));
     }
     outcome
+}
+
+/// The global flags, with the old `RAD_BACKUP_SCRATCH_DIR` read for `--temp-dir` when neither
+/// the flag nor the new variable is set, because clap reads one variable per option.
+fn global_from_env(global: &Global) -> Global {
+    Global {
+        temp_dir: global.temp_dir.clone().or_else(|| {
+            std::env::var_os("RAD_BACKUP_SCRATCH_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(std::path::PathBuf::from)
+        }),
+        ..global.clone()
+    }
 }
 
 fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<ExitCode> {

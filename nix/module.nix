@@ -185,7 +185,7 @@ in
           # The run's working files hold every repository unencrypted, and a run that is killed
           # leaves them behind. The default puts them in `directory`, where they would stay. Here
           # they are in this unit's private /var/tmp, which goes when the unit stops.
-          RAD_BACKUP_SCRATCH_DIR = "/var/tmp";
+          RAD_BACKUP_TEMP_DIR = "/var/tmp";
           # Where rad-backup keeps its record of the last archive
           XDG_STATE_HOME = "/var/lib/rad-backup";
         }

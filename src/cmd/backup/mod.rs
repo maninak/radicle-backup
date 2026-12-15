@@ -183,7 +183,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
 
     let scratch_parent = ctx
         .global
-        .scratch_dir
+        .temp_dir
         .clone()
         .or_else(|| destination.directory())
         .unwrap_or_else(std::env::temp_dir);

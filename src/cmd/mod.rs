@@ -337,7 +337,7 @@ pub fn resolve_archive(ctx: &Ctx, given: Option<&Path>) -> Result<PathBuf> {
 /// Database snapshots and git bundles become files here first, because tar needs a size before
 /// it takes content. Callers create it beside their output, on a filesystem the user chose, so
 /// a private repository stays out of a shared temporary directory. `backup --stdout` has no
-/// output directory, so it uses the system's temporary one unless `--scratch-dir` is given.
+/// output directory, so it uses the system's temporary one unless `--temp-dir` is given.
 pub struct Scratch {
     path: PathBuf,
 }

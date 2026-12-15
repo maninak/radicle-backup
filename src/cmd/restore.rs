@@ -289,7 +289,7 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
 
     // Staging sits beside the home by default, so the filesystem that has to hold the
     // restored data is the one proven to have room for it before anything is installed
-    let parent = ctx.global.scratch_dir.clone().unwrap_or_else(|| {
+    let parent = ctx.global.temp_dir.clone().unwrap_or_else(|| {
         home.path()
             .parent()
             .map(Path::to_path_buf)
@@ -352,8 +352,8 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
         Vec::new()
     };
 
-    let comparison = if args.no_reconcile {
-        term.warn("--no-reconcile: nothing was compared with the network");
+    let comparison = if args.no_sync {
+        term.warn("--no-sync: nothing was compared with the network");
         Ok(nothing_compared(&restored.repos, NetworkCheck::Declined))
     } else {
         reconcile(ctx, &manifest, &restored.repos)
@@ -1031,14 +1031,14 @@ struct Reconciled {
 
 /// Whether this run meant to ask the network anything.
 ///
-/// A repository nothing came back for costs the exit code, unless `--no-reconcile` asked for
+/// A repository nothing came back for costs the exit code, unless `--no-sync` asked for
 /// no comparison. The standings look the same either way, so the intent is carried here.
 #[derive(Default, Debug, PartialEq, Eq)]
 enum NetworkCheck {
     /// The run put the repositories to the network, or tried to.
     #[default]
     Wanted,
-    /// Nothing was compared, as `--no-reconcile` asked.
+    /// Nothing was compared, as `--no-sync` asked.
     Declined,
 }
 
@@ -1809,7 +1809,7 @@ fn report(
                 term.warn(&format!("the restored policies could not be counted: {e}"));
             }
         }
-        // Under `--no-reconcile` the line `run` printed is enough, and a second warning with a
+        // Under `--no-sync` the line `run` printed is enough, and a second warning with a
         // remedy would read as a failure
         if reconciled.wanted == NetworkCheck::Wanted && !not_checked.is_empty() {
             term.warn(&format!(
@@ -1916,7 +1916,7 @@ fn report(
     }
 
     // A repository this run meant to compare and could not fails the check, because a
-    // scheduled restore exiting 0 over it is the last anyone hears. Under `--no-reconcile` the
+    // scheduled restore exiting 0 over it is the last anyone hears. Under `--no-sync` the
     // same standings are what the user asked for.
     let unchecked = reconciled.wanted == NetworkCheck::Wanted && !not_checked.is_empty();
     // A repository or policy the archive carried and the home did not get also fails the check

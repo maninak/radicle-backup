@@ -143,7 +143,7 @@ pub fn check(
     let scan = if args.deep {
         let parent = ctx
             .global
-            .scratch_dir
+            .temp_dir
             .clone()
             .unwrap_or_else(|| archive.parent().unwrap_or(Path::new(".")).to_path_buf());
         let scratch = Scratch::create(&parent)?;

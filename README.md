@@ -275,7 +275,7 @@ After the fetches, `restore` waits twenty seconds for other nodes to report. A n
 
 For the same reason, `restore` never says a repository is up to date. To be sure a repository is current, clone it into a new, empty `RAD_HOME` and look at what the network holds for your identity.
 
-`--no-reconcile` turns the comparison off, for a machine with no network. `restore` then does not exit `3` over repositories it did not compare. Before you write in the restored repositories, clone each one into a new, empty `RAD_HOME` to check what the network holds.
+`--no-sync` turns the comparison off, for a machine with no network. `restore` then does not exit `3` over repositories it did not compare. Before you write in the restored repositories, clone each one into a new, empty `RAD_HOME` to check what the network holds.
 
 `--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
 
@@ -452,7 +452,7 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
-| `RAD_BACKUP_SCRATCH_DIR` | Where working files go: database snapshots, fresh bundles, and the staging copy a restore is checked in. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory. |
+| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, and the staging copy a restore is checked in. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory. |
 | `XDG_STATE_HOME` | Where this tool remembers what it last wrote. Holds no secrets. |
 
 ## What this tool doesn't do

@@ -446,7 +446,7 @@ fn assert_checks_failed(ran: &Output, what: &str) {
     );
 }
 
-/// A restore with `--no-reconcile` exits `0`, and the same restore without it exits `3`.
+/// A restore with `--no-sync` exits `0`, and the same restore without it exits `3`.
 #[test]
 fn a_comparison_that_was_declined_is_not_a_comparison_that_failed() {
     let fixture = Fixture::create("declined-comparison");
@@ -471,12 +471,7 @@ fn a_comparison_that_was_declined_is_not_a_comparison_that_failed() {
 
     let declined = fixture.path("declined");
     let ran = fixture.run(
-        &[
-            "restore",
-            "--yes",
-            "--no-reconcile",
-            &archive.to_string_lossy(),
-        ],
+        &["restore", "--yes", "--no-sync", &archive.to_string_lossy()],
         &declined,
     );
     assert_success(&ran, "a restore whose comparison was declined");
@@ -2515,7 +2510,7 @@ fn a_run_leaves_nothing_readable_behind_and_what_it_writes_cannot_be_opened_with
             "full",
             "--output",
             &backups.to_string_lossy(),
-            "--scratch-dir",
+            "--temp-dir",
             &scratch.to_string_lossy(),
             "--yes",
         ],
@@ -2567,6 +2562,50 @@ fn a_run_leaves_nothing_readable_behind_and_what_it_writes_cannot_be_opened_with
         contains(&tar, ARMOUR),
         "the search cannot find a key that is definitely there, so it proves nothing"
     );
+}
+
+/// `--scratch-dir` and `RAD_BACKUP_SCRATCH_DIR` named the option before `--temp-dir` and
+/// `RAD_BACKUP_TEMP_DIR`, and scripts and units already pass them.
+///
+/// Each spelling is pointed at a directory that is not there, and the run must fail naming it,
+/// since a spelling that was ignored would take the backup without a word.
+#[test]
+fn the_old_names_of_the_temp_dir_option_still_choose_where_working_files_go() {
+    let fixture = Fixture::create("old-temp-dir-names");
+    let missing = fixture.path("not-there");
+    let missing = missing.to_string_lossy().into_owned();
+
+    let take = |output: &str, flag: Option<&str>, variable: Option<&str>| {
+        let output = fixture.path(output);
+        let output = output.to_string_lossy().into_owned();
+        let mut args = vec!["--tier", "full", "--output", &output, "--yes"];
+        if let Some(flag) = flag {
+            args.extend([flag, &missing]);
+        }
+        let mut command = fixture.command(&args, &fixture.home());
+        if let Some(variable) = variable {
+            command.env(variable, &missing);
+        }
+        command.output().expect("rad-backup runs")
+    };
+
+    assert_success(
+        &take("control", None, None),
+        "a backup with no temp dir given",
+    );
+    for (flag, variable) in [
+        (Some("--temp-dir"), None),
+        (Some("--scratch-dir"), None),
+        (None, Some("RAD_BACKUP_TEMP_DIR")),
+        (None, Some("RAD_BACKUP_SCRATCH_DIR")),
+    ] {
+        let ran = take("named", flag, variable);
+        assert!(
+            !ran.status.success() && stderr(&ran).contains(&missing),
+            "{flag:?} {variable:?} was ignored: {}",
+            stderr(&ran)
+        );
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

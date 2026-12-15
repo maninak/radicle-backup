@@ -85,7 +85,7 @@ pkgs.testers.runNixOSTest {
         # The run's working files, which hold every repository unencrypted, go to the unit's
         # private /var/tmp and not to the directory the archives are kept in. This checks the
         # setting, since a run that finishes removes its working files either way.
-        node.succeed("systemctl show -P Environment rad-backup.service | grep -qF RAD_BACKUP_SCRATCH_DIR=/var/tmp")
+        node.succeed("systemctl show -P Environment rad-backup.service | grep -qF RAD_BACKUP_TEMP_DIR=/var/tmp")
         # Each run's report reaches the journal
         node.succeed(f"journalctl -u rad-backup -o cat --no-pager | grep -qF {archive.rsplit('/', 1)[-1]}")
 
