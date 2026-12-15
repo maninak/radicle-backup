@@ -133,10 +133,12 @@ cat > "$ROOT/index.html" <<EOF
 <pre>
 curl -fsSL $SITE/pubkey.asc | sudo tee /etc/apt/keyrings/radicle-tools.asc > /dev/null
 echo "deb [signed-by=/etc/apt/keyrings/radicle-tools.asc] $SITE $SUITE $COMPONENT" | sudo tee /etc/apt/sources.list.d/radicle-tools.list
-sudo apt update && sudo apt install radicle-backup
+sudo apt update
+sudo apt install radicle-backup   # rad backup
+sudo apt install radicle-carry    # rad carry
 </pre>
 <p>Origin <code>$ORIGIN</code>, suite <code>$SUITE</code>, component <code>$COMPONENT</code>, architectures <code>$ARCHITECTURES</code>.</p>
-<p><a href="https://radicle.tools">radicle.tools</a> &middot; <a href="https://github.com/maninak/radicle-backup">source</a></p>
+<p><a href="https://radicle.tools">radicle.tools</a> &middot; source of <a href="https://github.com/maninak/radicle-backup">radicle-backup</a> and <a href="https://github.com/maninak/radicle-carry">radicle-carry</a></p>
 EOF
 
 # The pool goes up before the indexes that name it, so no index ever points at a .deb that is
