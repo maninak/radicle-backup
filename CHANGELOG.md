@@ -6,28 +6,31 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `rad backup move --code` encrypts the move archive with a random code, so there is no passphrase to make up ([details](./README.md#moving-with-a-code)). When the move finishes, it shows the code as a QR code for Grove to scan, and as 35 letters in groups of five to type. `restore`, `verify` and `show` ask for the code and name the group a typo is in. `rad backup move-code` shows the code again on this machine.
-- A NixOS module backs up the node that nixpkgs' `services.radicle` runs, once a day ([details](./README.md#on-nixos)). It reads the node's key from the systemd credential the node already uses, and refuses to run unencrypted unless `plaintext` is set. Its options are under `services.radicle.backup`.
+- `rad backup move --code` encrypts the move archive with a random code, so there is no passphrase to make up ([details](./README.md#moving-with-a-code)). When the move finishes, it shows the code as a QR code for [Grove](https://grove.radicle.tools), the Radicle client that runs in a browser, to scan, and as 35 letters in groups of five to type. `restore`, `verify` and `show` ask for the code and name the group a typo is in. `rad backup move-code` shows the code again on this machine.
+- A NixOS module backs up the node that nixpkgs' `services.radicle` runs, once a day ([details](./README.md#on-nixos)). It reads the node's key from the systemd credential the node already uses. It needs nixpkgs 26.05 or later, and one of `recipients`, `passphraseFile` or `plaintext`. Its options are under `services.radicle.backup`.
 - For library users, `radicle_backup::move_code` reads and makes move codes, also with `default-features = false`. `ARCHIVE-FORMAT.md` specifies them for other implementations.
 
 ### Changed
 
-- `move` now refuses an archive path that already names a file, and a `move` that stops before it retires the key, such as when you decline or the archive fails its check, deletes the archive it wrote. It used to replace the file, and leave the archive on disk when it stopped.
-- Without `--code`, `move` now encrypts at a passphrase work factor of 18 on every machine, so Grove on a phone can open the archive. It used to depend on the speed of the machine.
-- `move` on a machine whose key an earlier move retired now says that a move retired the key, and how to get the code or the key back, and exits `4`. It used to say there was no identity, and exit `1`.
+- `move` now refuses an archive path where a file already exists. It used to replace that file.
+- A `move` that stops before it retires the key, such as when you decline or the archive fails its check, now deletes the archive it wrote. It used to leave it on disk.
+- Without `--code`, `move` now protects its passphrase the same way on every machine, so the archive opens in Grove even on a phone. It used to scale that protection to the machine's speed, so an archive from a fast machine could be too heavy for a phone to open.
 - `restore --no-reconcile` is now `restore --no-sync`, `--scratch-dir` is now `--temp-dir`, and `RAD_BACKUP_SCRATCH_DIR` is now `RAD_BACKUP_TEMP_DIR`. The old names still work.
-- `doctor`'s summary now reads like `5 passed, 1 warning, 1 failed`. It used to read `5 pass, 1 worth improving, 1 failing`. Its `unshared work` check is now called `sync status`, also in the `topic` field of `--json`. Its `checkId` stays `unshared-work`.
+- Messages across commands use plainer words, such as `diverge` where they said `fork` and `encrypted` where they said `sealed`. `doctor`'s summary now reads like `5 passed, 1 warning, 1 failed`.
+- `doctor`'s `unshared work` check is now called `sync status`, also in the `topic` field of `--json`. Its `checkId` stays `unshared-work`.
 - For library users, a build for `wasm32-unknown-unknown` now needs `getrandom` 0.4 with its `wasm_js` feature, instead of 0.2 with `js`. `Error` now wraps `ssh-key` 0.7 errors and converts from `age` 0.13 errors, and `archives::file_stamp` takes a `jiff` 1 `Timestamp`.
 
 ### Fixed
 
-- Bash completion now offers each command's options and their values, such as `rad-backup create --<Tab>`. It used to offer only file names after a command.
-- An age key file that `--identity` cannot read now gets age's own reason, such as the line that is wrong. It used to be called an invalid SSH identity. An `age-plugin-yubikey` key, or any other age plugin key, is now named as one `rad-backup` cannot use, and the other keys are still tried. When it is the only key, `rad-backup` exits `4`.
-- A backup or `move` to a bare file name, such as `node.tar.zst.age`, no longer warns that a crash right after could lose the archive. The archive is now safely on disk before the command finishes, as with any other path.
+- `move` on a machine whose key an earlier move retired now says that a move retired the key, and how to get the code or the key back, and exits `4`. It used to say there was no identity, and exit `1`.
+- Bash completion now offers each command's options and their values, such as `rad-backup restore --<Tab>`. It used to offer only file names after a command.
+- An age key file given to `--identity` that does not parse now gets age's own reason, such as which line is wrong. It used to be called an invalid SSH identity.
+- An age plugin key, such as one from `age-plugin-yubikey`, is now named as a key `rad-backup` cannot use, and the other `--identity` keys are still tried. When it is the only key, `rad-backup` exits `4`.
+- A backup or `move` to a bare file name, such as `node.tar.zst.age`, is now on disk before the command finishes, as with any other path. It used to warn that a crash right after could lose the archive.
 
 ### Security
 
-- `age` and `ssh-key` are updated to fix RUSTSEC-2023-0071, an RSA timing leak that opening an archive with an ssh-rsa `--identity` could reach.
+- `age` and `ssh-key` are updated to fix RUSTSEC-2023-0071, an RSA timing leak in the code that opens an archive with an ssh-rsa `--identity`.
 - The same updates and a `serde_json` update clear five advisories in code a release build of `rad backup` never runs: RUSTSEC-2026-0387, RUSTSEC-2026-0620, RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ## [0.5.0] - 2026-11-19
