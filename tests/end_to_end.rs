@@ -1633,6 +1633,224 @@ fn a_move_whose_note_cannot_be_written_still_says_where_the_key_went() {
     );
 }
 
+/// The scrypt work factor an age passphrase archive asks for, read from its header.
+fn work_factor(archive: &Path) -> u8 {
+    let bytes = std::fs::read(archive).expect("the archive is readable");
+    let header = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).into_owned();
+    let stanza = header
+        .lines()
+        .find(|line| line.starts_with("-> scrypt "))
+        .unwrap_or_else(|| panic!("no scrypt stanza in {}", archive.display()));
+    stanza
+        .rsplit(' ')
+        .next()
+        .and_then(|factor| factor.parse().ok())
+        .expect("the stanza ends in its work factor")
+}
+
+fn kept_move_code(home: &Path) -> serde_json::Value {
+    let text =
+        std::fs::read_to_string(home.join("keys/move-code.json")).expect("the move kept its code");
+    serde_json::from_str(&text).expect("the kept code is JSON")
+}
+
+/// The node id the fixture identity's DID carries.
+fn fixture_nid() -> &'static str {
+    DID.trim_start_matches("did:key:")
+}
+
+#[test]
+fn a_code_move_seals_at_factor_8_and_restores_from_its_code_typed_loosely() {
+    let fixture = Fixture::create("move-code");
+    let key = std::fs::read(fixture.home().join("keys/radicle")).expect("the key is readable");
+    let archive = fixture.path("moved.tar.zst.age");
+    let ran = fixture.run(
+        &["move", "--code", "--yes", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_success(&ran, "moving the identity with a code");
+
+    assert_eq!(
+        work_factor(&archive),
+        8,
+        "a code archive is marked by factor 8"
+    );
+    assert!(
+        !fixture.home().join("keys/radicle").exists(),
+        "{}",
+        stderr(&ran)
+    );
+    let code = stdout(&ran).trim().to_string();
+    let kept = kept_move_code(&fixture.home());
+    assert_eq!(
+        kept["code"],
+        code.as_str(),
+        "the kept code is the one shown"
+    );
+    assert_eq!(kept["nid"], fixture_nid());
+
+    let loose = code.to_lowercase().replace('-', " ");
+    let restored = fixture.path("restored");
+    let ran = fixture
+        .command(&["restore", "--yes", &archive.to_string_lossy()], &restored)
+        .env("RAD_BACKUP_PASSPHRASE", &loose)
+        .output()
+        .expect("rad-backup runs");
+    assert_checks_failed(&ran, "restoring with the code typed loosely");
+    let after = std::fs::read(restored.join("keys/radicle")).expect("the key came back");
+    assert_eq!(key, after, "the restored key is not the moved one");
+}
+
+/// `move-code` shows a code only while the key that move retired is gone from `keys/radicle`.
+#[test]
+fn move_code_refuses_while_the_moved_key_could_be_back_and_a_plain_move_clears_it() {
+    let fixture = Fixture::create("move-code-show");
+    let archive = fixture.path("moved.tar.zst.age");
+    let ran = fixture.run(
+        &["move", "--code", "--yes", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_success(&ran, "moving the identity with a code");
+    let code = stdout(&ran).trim().to_string();
+    let keys = fixture.home().join("keys");
+
+    // The last valid BIP39 phrase of 24 words, an identity that is not the fixture's
+    let stranger = fixture.path("stranger");
+    std::fs::create_dir(&stranger).expect("the stranger's home is creatable");
+    // A config already there keeps the words restore from asking for an alias
+    std::fs::write(
+        stranger.join("config.json"),
+        r#"{"node":{"alias":"stranger"}}"#,
+    )
+    .expect("the stranger's config is writable");
+    let ran = run_piping(
+        fixture.command(&["restore", "--words", "--yes"], &stranger),
+        &format!("{} vote", ["zoo"; 23].join(" ")),
+    );
+    assert_success(&ran, "making another identity");
+    std::fs::copy(stranger.join("keys/radicle"), keys.join("radicle"))
+        .expect("the other key is copyable");
+    let ran = fixture.run(&["move-code"], &fixture.home());
+    assert_success(&ran, "showing the code beside another identity's key");
+    assert_eq!(stdout(&ran).trim(), code);
+
+    std::fs::write(keys.join("radicle"), b"not a key").expect("the key's name is writable");
+    let ran = fixture.run(&["move-code"], &fixture.home());
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert!(
+        stderr(&ran).contains("could not be read"),
+        "{}",
+        stderr(&ran)
+    );
+
+    // A user putting the key back by hand may copy only the secret file
+    let public = std::fs::read(keys.join("radicle.pub")).expect("the public key is readable");
+    std::fs::remove_file(keys.join("radicle.pub")).expect("the public key is removable");
+    std::fs::copy(keys.join("radicle.retired"), keys.join("radicle"))
+        .expect("the retired key is copyable");
+    let ran = fixture.run(&["move-code"], &fixture.home());
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert!(
+        stderr(&ran).contains("did not finish or was undone"),
+        "{}",
+        stderr(&ran)
+    );
+    assert!(stdout(&ran).is_empty(), "a refusal shows no code");
+
+    std::fs::write(keys.join("radicle.pub"), public).expect("the public key is writable");
+    let plain = fixture.path("plain.tar.zst.age");
+    let ran = fixture.run(
+        &["move", "--yes", &plain.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_success(&ran, "moving the identity again without a code");
+    assert_eq!(work_factor(&plain), 18, "a plain move pins its work factor");
+    assert!(
+        !keys.join("move-code.json").exists(),
+        "the code of the earlier archive must not outlive a later move"
+    );
+}
+
+/// Nothing the user could take for a finished move is left when it stops before the retire.
+#[test]
+fn a_move_that_stops_before_the_retire_leaves_no_archive_and_no_code() {
+    let fixture = Fixture::create("move-stop");
+    let keys = fixture.home().join("keys");
+    let archive = fixture.path("moved.tar.zst.age");
+    let assert_untouched = |ran: &Output, what: &str| {
+        assert_eq!(ran.status.code(), Some(4), "{what}: {}", stderr(ran));
+        assert!(keys.join("radicle").is_file(), "{what} retired the key");
+        assert!(
+            !archive.exists(),
+            "{what} left its archive: {}",
+            stderr(ran)
+        );
+        assert!(stdout(ran).is_empty(), "{what} showed a code");
+    };
+
+    // A move that stops deletes what it wrote, which must never be an older archive
+    let older = fixture.path("older.tar.zst.age");
+    std::fs::write(&older, b"an older archive").expect("the older archive is writable");
+    let ran = fixture.run(
+        &["move", "--code", &older.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert_eq!(
+        std::fs::read(&older).ok().as_deref(),
+        Some(&b"an older archive"[..]),
+        "a move over an existing file lost it: {}",
+        stderr(&ran)
+    );
+
+    // Without a terminal and without --yes, the retire question is answered no
+    let ran = fixture.run(
+        &["move", "--code", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_untouched(&ran, "a declined move");
+    assert!(
+        !keys.join("move-code.json").exists(),
+        "a declined move kept a code"
+    );
+
+    std::fs::create_dir(keys.join("move-code.json.partial"))
+        .expect("the staging name is occupiable");
+    let ran = fixture.run(
+        &["move", "--code", "--yes", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_untouched(&ran, "a move whose code could not be kept");
+    assert!(
+        stderr(&ran).contains("could not keep the code"),
+        "{}",
+        stderr(&ran)
+    );
+    std::fs::remove_dir(keys.join("move-code.json.partial")).expect("the directory is removable");
+
+    // A kept code this move can neither read nor clear could later show for the wrong archive
+    std::fs::create_dir(keys.join("move-code.json")).expect("the code's name is occupiable");
+    let ran = fixture.run(
+        &["move", "--yes", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_untouched(&ran, "a move that could not clear an older code");
+    assert!(stderr(&ran).contains("could not clear"), "{}", stderr(&ran));
+    std::fs::remove_dir(keys.join("move-code.json")).expect("the directory is removable");
+
+    let other = r#"{"version":1,"code":"AAAAA-AAAAY-AAAAW-AAAAU-AAAAS-AAAAQ-AAAAO","archive":"/elsewhere","nid":"z6MkOther","writtenAt":"2026-12-01T00:00:00Z","retiredKey":true}"#;
+    std::fs::write(keys.join("move-code.json"), other).expect("the code's name is writable");
+    let ran = fixture.run(
+        &["move", "--yes", &archive.to_string_lossy()],
+        &fixture.home(),
+    );
+    assert_success(&ran, "moving beside another identity's code");
+    assert_eq!(
+        std::fs::read_to_string(keys.join("move-code.json")).expect("the other code is kept"),
+        other
+    );
+}
+
 #[test]
 fn restoring_over_another_identity_keeps_the_key_it_displaces() {
     let fixture = Fixture::create("displaced");

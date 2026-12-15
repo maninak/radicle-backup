@@ -124,6 +124,19 @@ git --git-dir ~/.radicle/storage/$rid symbolic-ref HEAD "$(jq -r '.repos[]|selec
 
 The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must not trust, below. It does not check digests either: compare `sha256sum` output against the manifest by hand, or use `rad-backup verify`. Drop `age -d` for a plaintext archive. `restore.sh` inside the archive is this loop, for every repository.
 
+## Move codes
+
+`rad backup move --code` seals the archive with a move code in place of a passphrase. The archive is an ordinary age scrypt file, and the code as printed is its passphrase, so `age -d` opens it given the code exactly as shown, in capitals and with its dashes.
+
+A code is 7 groups of 5 capital letters, for example `JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF`:
+
+- The alphabet is A to Z, valued 0 to 25. Each group is 4 random letters, then a check letter. Groups are numbered 1 to 7.
+- The check letter of group p is Luhn mod 26 over the values `[p - 1, l1, l2, l3, l4]`. Walking from the rightmost value leftwards, double every other value starting with the rightmost, replace a doubled value v by `v / 26 + v % 26`, sum, and the check is `(26 - sum % 26) % 26`. The group's position in the sum makes a swap of two whole groups fail.
+- The canonical form is the seven groups in capitals joined by `-`, 41 characters. That string is the age passphrase.
+- A reader may accept the code in any case and with any separators, and may read `0` as `O` and `1` as `I`, because the alphabet has no digits. It hands age the canonical form.
+
+The scrypt work factor marks a code archive. Factor 8 means a move code of this grammar, and a reader asks for a code there and parses what is typed. At any other factor a reader passes the text as typed. Factors 1 to 7 and 9 are kept for later code grammars, and until one is defined they are ordinary passphrase archives. A reader that meets a 35-letter text at factor 8 which fails the checks still tries it as typed, so a passphrase archive written at 8 by hand opens. `tests/fixtures/move-code-vectors.json` holds codes and spellings to test a reader against.
+
 ## Compatibility rules
 
 How a version 1 archive may change, and what that asks of a reader.
@@ -149,5 +162,6 @@ Nobody vouches for an archive: it arrives from wherever it was kept. Three of it
 | Version | Released | Changes |
 |---|---|---|
 | 1 | 0.1.0 | The format described here. |
+| 1 | unreleased | Documented move codes. No format change. |
 
 `rad backup` 0.5.0 and later refuse an entry that is not a regular file, and a name outside the one spelling the format allows. No version of `rad backup` wrote either.

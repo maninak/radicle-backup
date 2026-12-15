@@ -5,6 +5,7 @@ pub mod diff;
 pub mod doctor;
 pub mod ls;
 pub mod migrate;
+pub mod move_code;
 pub mod paper;
 pub mod prune;
 pub mod restore;
@@ -16,6 +17,7 @@ pub mod words;
 use std::path::{Path, PathBuf};
 
 use crate::cli::Global;
+use crate::crypt::MoveCodeFrom;
 use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::term::Term;
@@ -48,6 +50,9 @@ impl Ctx {
 }
 
 /// Reads the passphrase for opening `archive`, if that archive wants one.
+///
+/// An archive sealed with a move code asks for the code, shows it as it is typed, and reads
+/// it in any case and with any separators. What it hands back is what opens the archive.
 pub fn read_archive_passphrase(
     ctx: &Ctx,
     archive: &Path,
@@ -55,13 +60,203 @@ pub fn read_archive_passphrase(
     if !crate::crypt::needs_passphrase(archive)? {
         return Ok(None);
     }
-    Ok(Some(crate::crypt::read_passphrase(
-        crate::crypt::Protects::Archive,
+    if !is_sealed_with_a_move_code(archive)? {
+        return Ok(Some(crate::crypt::read_passphrase(
+            crate::crypt::Protects::Archive,
+            ctx.global.passphrase_file.as_deref(),
+            "Passphrase for the archive: ",
+            crate::crypt::Purpose::Opening,
+            ctx.term.is_interactive(),
+        )?));
+    }
+    let (typed, from) = crate::crypt::read_move_code(
         ctx.global.passphrase_file.as_deref(),
-        "Passphrase for the archive: ",
-        crate::crypt::Purpose::Opening,
+        &format!("Move code for {}: ", file_name(archive)),
         ctx.term.is_interactive(),
-    )?))
+    )?;
+    open_with_move_code(archive, typed, &from).map(Some)
+}
+
+/// Whether the archive asks for exactly the work factor that marks a move code. Factors 1 to 7
+/// and 9 are kept for later code grammars, and until then they are passphrase archives.
+fn is_sealed_with_a_move_code(archive: &Path) -> Result<bool> {
+    let mut file = std::fs::File::open(archive).map_err(|e| Error::io(archive, e))?;
+    let work = crate::crypt::scrypt_work(&mut file).map_err(|e| match e {
+        Error::PathlessIo(e) => Error::io(archive, e),
+        other => other,
+    })?;
+    Ok(work.is_some_and(|work| work.required == crate::move_code::MOVE_CODE_WORK_FACTOR))
+}
+
+/// What opens a move code archive, from what was given: the code it reads as, else the text
+/// exactly as given. At this work factor a try takes milliseconds, so each is tried here and a
+/// failure is named before the archive is opened.
+///
+/// The text as given is tried once on a typo, so a passphrase archive at this factor whose
+/// passphrase happens to have 35 letters still opens.
+fn open_with_move_code(
+    archive: &Path,
+    typed: zeroize::Zeroizing<String>,
+    from: &MoveCodeFrom,
+) -> Result<zeroize::Zeroizing<String>> {
+    use crate::move_code::Parsed;
+
+    match crate::move_code::parse(&typed) {
+        Parsed::Code(code) => {
+            let canonical = zeroize::Zeroizing::new(code.as_str().to_string());
+            match opens(archive, &canonical)? {
+                true => Ok(canonical),
+                false => Err(wrong_move_code(archive, from)),
+            }
+        }
+        Parsed::Typo { groups } => match opens(archive, &typed)? {
+            true => Ok(typed),
+            false => Err(move_code_typo(&groups, from)),
+        },
+        Parsed::NotACode => match opens(archive, &typed)? {
+            true => Ok(typed),
+            false => Err(not_a_move_code(archive, &typed, from)),
+        },
+    }
+}
+
+/// Whether `text` opens the archive, judged from its header alone.
+fn opens(archive: &Path, text: &zeroize::Zeroizing<String>) -> Result<bool> {
+    let file = std::fs::File::open(archive).map_err(|e| Error::io(archive, e))?;
+    match crate::crypt::unwrap_file_key(file, text, crate::move_code::MOVE_CODE_WORK_FACTOR) {
+        Ok(_) => Ok(true),
+        Err(Error::WrongPassphrase) => Ok(false),
+        Err(Error::PathlessIo(e)) => Err(Error::io(archive, e)),
+        Err(other) => Err(other),
+    }
+}
+
+/// "the move code", and where it came from when it was not typed.
+fn the_code(from: &MoveCodeFrom) -> String {
+    match from {
+        MoveCodeFrom::Typed => "the move code".to_string(),
+        MoveCodeFrom::Variable => {
+            format!("the move code in {}", crate::crypt::ARCHIVE_PASSPHRASE_ENV)
+        }
+        MoveCodeFrom::File(path) => format!("the move code in {}", path.display()),
+    }
+}
+
+/// How to fix a code that came from `from`. A typed one is compared with the original, and a
+/// given one is replaced, or dropped so the code is asked for.
+fn fix_the_code(from: &MoveCodeFrom, typed: &str) -> String {
+    let variable = crate::crypt::ARCHIVE_PASSPHRASE_ENV;
+    match from {
+        MoveCodeFrom::Typed => typed.to_string(),
+        MoveCodeFrom::Variable => format!(
+            "unset {variable} to be asked for the code, or set it to the code `rad backup move` \
+             showed"
+        ),
+        MoveCodeFrom::File(path) => format!(
+            "put the code `rad backup move --code` showed in {}, or leave out --passphrase-file and \
+             unset RAD_BACKUP_PASSPHRASE_FILE to be asked for it",
+            path.display()
+        ),
+    }
+}
+
+fn move_code_typo(groups: &[u8], from: &MoveCodeFrom) -> Error {
+    const GROUPS: usize = 7;
+    let code = the_code(from);
+    let (what, typed_remedy) = match groups {
+        [group] => (
+            format!("group {group} of {code} has a typo"),
+            "compare it with the code `rad backup move --code` showed",
+        ),
+        // Most groups failing reads as a letter left out in one place and added in another,
+        // which shifts every group between the two
+        many if many.len() > GROUPS / 2 => (
+            format!("most groups of {code} have typos"),
+            "compare the whole code with the one `rad backup move` showed",
+        ),
+        [first @ .., last] => (
+            format!(
+                "groups {} and {last} of {code} have typos",
+                first
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "compare them with the code `rad backup move --code` showed",
+        ),
+        [] => (
+            format!("{code} has a typo"),
+            "compare it with the code `rad backup move --code` showed",
+        ),
+    };
+    Error::WrongMoveCode {
+        what,
+        remedy: fix_the_code(from, typed_remedy),
+    }
+}
+
+/// Text that is not shaped like a code and did not open the archive as given either.
+fn not_a_move_code(archive: &Path, typed: &str, from: &MoveCodeFrom) -> Error {
+    let holder = match from {
+        MoveCodeFrom::Typed => "the move code typed".to_string(),
+        MoveCodeFrom::Variable => crate::crypt::ARCHIVE_PASSPHRASE_ENV.to_string(),
+        MoveCodeFrom::File(path) => path.display().to_string(),
+    };
+    // A Greek or Cyrillic keyboard types lookalikes the grammar drops, and counting what is
+    // left would name a length the user cannot see
+    if typed.chars().any(|c| c.is_alphabetic() && !c.is_ascii()) {
+        return Error::WrongMoveCode {
+            what: format!("{holder} holds letters from another alphabet"),
+            remedy: fix_the_code(from, "type it with the Latin letters A to Z"),
+        };
+    }
+    // Counted as the grammar counts, letters and digits only
+    let counted = typed.chars().filter(char::is_ascii_alphanumeric).count();
+    // Nothing typed that counts, which only the archive can answer. A value that was given
+    // gets its count and how to fix it, as any other wrong length does.
+    if counted == 0 && matches!(from, MoveCodeFrom::Typed) {
+        return wrong_move_code(archive, from);
+    }
+    let verb = match from {
+        MoveCodeFrom::File(_) => "holds",
+        MoveCodeFrom::Typed | MoveCodeFrom::Variable => "has",
+    };
+    Error::WrongMoveCode {
+        what: format!(
+            "{holder} {verb} {}, and a move code has 35 (7 groups of 5)",
+            crate::term::count(counted, "letter", "letters")
+        ),
+        remedy: fix_the_code(
+            from,
+            "compare it with the code `rad backup move --code` showed",
+        ),
+    }
+}
+
+fn wrong_move_code(archive: &Path, from: &MoveCodeFrom) -> Error {
+    let what = match from {
+        MoveCodeFrom::Typed => format!("that move code does not open {}", file_name(archive)),
+        MoveCodeFrom::Variable | MoveCodeFrom::File(_) => {
+            format!("{} does not open {}", the_code(from), file_name(archive))
+        }
+    };
+    Error::WrongMoveCode {
+        what,
+        remedy: "the code and the file must come from the same `rad backup move`. On the \
+                 machine the identity moved from, `rad backup move-code` shows the last move's \
+                 code and the file that move wrote"
+            .to_string(),
+    }
+}
+
+/// The archive's file name, which is what the user copied across and will recognise.
+fn file_name(archive: &Path) -> String {
+    archive
+        .file_name()
+        .unwrap_or(archive.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Where this identity's archives are expected to live, from every source but the environment.
@@ -203,6 +398,62 @@ pub fn rfc3339_stamp(at: jiff::Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A passphrase archive at `work_factor`, sealed with `passphrase`.
+    fn sealed_at(
+        scratch: &crate::key::tests::TestScratch,
+        name: &str,
+        passphrase: &str,
+        work_factor: u8,
+    ) -> PathBuf {
+        use std::io::Write as _;
+
+        let path = scratch.path_of(name);
+        let file = crate::perms::create_private_file(&path).expect("scratch file is creatable");
+        let encryption =
+            crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(passphrase.to_string()));
+        let mut sink = crate::crypt::Sink::new(Box::new(file), &encryption, Some(work_factor))
+            .expect("sink is buildable");
+        sink.write_all(b"secret").expect("plaintext is writable");
+        sink.finish().expect("sink finishes");
+        path
+    }
+
+    /// The mark is factor 8 alone, and the text as typed is tried when it reads as no code, so
+    /// a passphrase that happens to have 35 letters still opens its archive.
+    #[test]
+    fn a_35_letter_passphrase_still_opens_and_a_code_typo_is_named_by_its_group() {
+        let scratch = crate::key::tests::TestScratch::create("move-code-reader");
+        let passphrase = "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY-ZABCD-EFGHI";
+        assert!(matches!(
+            crate::move_code::parse(passphrase),
+            crate::move_code::Parsed::Typo { .. }
+        ));
+
+        let at_nine = sealed_at(&scratch, "nine.age", passphrase, 9);
+        assert!(!is_sealed_with_a_move_code(&at_nine).expect("the header reads"));
+
+        let at_eight = sealed_at(&scratch, "eight.age", passphrase, 8);
+        assert!(is_sealed_with_a_move_code(&at_eight).expect("the header reads"));
+        let opened = open_with_move_code(
+            &at_eight,
+            zeroize::Zeroizing::new(passphrase.to_string()),
+            &MoveCodeFrom::Typed,
+        )
+        .expect("the passphrase as typed opens it");
+        assert_eq!(opened.as_str(), passphrase);
+
+        let code = "JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF";
+        let sealed = sealed_at(&scratch, "code.age", code, 8);
+        let typo = code.replacen("IUUTS", "IUUTT", 1);
+        match open_with_move_code(&sealed, zeroize::Zeroizing::new(typo), &MoveCodeFrom::Typed) {
+            Err(Error::WrongMoveCode { what, .. }) => {
+                assert_eq!(what, "group 3 of the move code has a typo");
+            }
+            Err(other) => panic!("a typo was refused as {other}"),
+            Ok(_) => panic!("a typo opened the archive"),
+        }
+    }
 
     #[test]
     fn where_archives_live_prefers_the_flag_then_the_variable_then_where_the_last_one_went() {

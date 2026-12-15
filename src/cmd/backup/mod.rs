@@ -19,6 +19,7 @@ use crate::manifest::{
     self, IdentityInfo, Manifest, NodeInfo, PolicySummary, RepoSelection, SourceInfo, Tier,
     ToolInfo,
 };
+use crate::move_code::{MOVE_CODE_WORK_FACTOR, MoveCode};
 use crate::rad::Rad;
 use crate::state;
 use crate::term;
@@ -26,7 +27,7 @@ use crate::term;
 mod destination;
 mod node;
 
-use destination::prepare;
+use destination::{Destination, prepare};
 use node::quiesce;
 
 const SIDECAR: &str = include_str!("../../../assets/sidecar.txt");
@@ -38,6 +39,9 @@ const SIDECAR: &str = include_str!("../../../assets/sidecar.txt");
 pub struct Outcome {
     pub path: Option<PathBuf>,
     pub is_incomplete: bool,
+    /// What a move's archive would leave for `doctor` and `diff`, unwritten. A move records it
+    /// only once it keeps the archive, because a move that stops deletes it.
+    pub record: Option<state::Record>,
 }
 
 /// Why an archive is being written, which decides what its manifest says about the source
@@ -56,6 +60,27 @@ pub enum Purpose {
     MoveKeepingSource,
 }
 
+/// How the archive is locked, which a move decides for itself.
+pub enum Seal<'a> {
+    /// As the flags say, asking for a passphrase when one is needed, at the scrypt work factor
+    /// age times on this machine.
+    Asked,
+    /// As the flags say, at this pinned scrypt work factor.
+    AskedAt(u8),
+    /// With a move code this run made, at the work factor that marks one. Nothing is asked.
+    MoveCode(&'a MoveCode),
+}
+
+impl Seal<'_> {
+    fn work_factor(&self) -> Option<u8> {
+        match self {
+            Self::Asked => None,
+            Self::AskedAt(work_factor) => Some(*work_factor),
+            Self::MoveCode(_) => Some(MOVE_CODE_WORK_FACTOR),
+        }
+    }
+}
+
 impl Purpose {
     /// Whether the source machine gives up its key.
     ///
@@ -69,7 +94,7 @@ impl Purpose {
     }
 }
 
-pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
+pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result<Outcome> {
     ctx.home.require_identity()?;
     let home = &ctx.home;
     let term = &ctx.term;
@@ -102,9 +127,12 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
 
     // The passphrase is asked before the node stops, so finding it never keeps the node down.
     // A dry run writes no archive and is never asked.
-    let encryption = match args.dry_run {
-        true => None,
-        false => Some(ask_encryption(ctx, args)?),
+    let encryption = match (args.dry_run, &seal) {
+        (true, _) => None,
+        (false, Seal::MoveCode(code)) => Some(Encryption::Passphrase(zeroize::Zeroizing::new(
+            code.as_str().to_string(),
+        ))),
+        (false, Seal::Asked | Seal::AskedAt(_)) => Some(ask_encryption(ctx, args)?),
     };
 
     let mut node = quiesce(ctx, args, rad.as_ref())?;
@@ -135,6 +163,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
         return Ok(Outcome {
             path: None,
             is_incomplete: false,
+            record: None,
         });
     }
 
@@ -199,7 +228,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
     };
 
     let output = destination.open()?;
-    let mut writer = Writer::create(output, &encryption, COMPRESSION_LEVEL, None)?;
+    let mut writer = Writer::create(output, &encryption, COMPRESSION_LEVEL, seal.work_factor())?;
 
     term.step("archiving the identity");
     writer.add_file("keys/radicle", &home.secret_key(), MODE_SECRET)?;
@@ -269,6 +298,18 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
 
     manifest.warnings = warnings.iter().chain(&said).cloned().collect();
     writer.finish(&mut manifest)?;
+    // A move that stops deletes the archive it wrote, so it must never rename over a file,
+    // such as a timer's backup that got the same name in the same second. The partial goes
+    // with the dropped destination.
+    if let (Purpose::Move | Purpose::MoveKeepingSource, Destination::File { final_path, .. }) =
+        (&purpose, &destination)
+        && final_path.symlink_metadata().is_ok()
+    {
+        return Err(Error::refused(
+            format!("{} already exists", final_path.display()),
+            "give a path that does not exist yet, or move that file aside",
+        ));
+    }
     let path = destination.commit(&ctx.term)?;
 
     // A private selection blind to visibility carried none of them, and a timer reading only
@@ -284,7 +325,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
     // The archive is committed, so nothing below may fail the run. The note goes first,
     // because pruning reads it to tell which archives it may delete.
     if let Some(path) = &path
-        && let Err(e) = write_sidecar(path, &manifest, &encryption, archived, missing)
+        && let Err(e) = write_sidecar(path, &manifest, &encryption, &seal, archived, missing)
     {
         ctx.term.warn(&format!(
             "the archive is written, but its note beside it is not: {e}"
@@ -304,14 +345,14 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
             "the archive is written, but older ones were not swept: {e}"
         ));
     }
-    remember(
-        ctx,
-        &manifest,
-        &policies,
-        path.as_deref(),
-        &node_id,
-        &encryption,
-    );
+    let record = record_of(&manifest, &policies, path.as_deref(), &node_id, &encryption);
+    let record = match purpose {
+        Purpose::Backup => {
+            remember(ctx, &record);
+            None
+        }
+        Purpose::Move | Purpose::MoveKeepingSource => Some(record),
+    };
 
     report(
         ctx,
@@ -325,6 +366,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose) -> Result<Outcome> {
     Ok(Outcome {
         path,
         is_incomplete,
+        record,
     })
 }
 
@@ -450,21 +492,24 @@ fn directory_size(path: &Path) -> (u64, usize) {
     (bytes, unreadable)
 }
 
-/// Records what was written, for `doctor` and `diff` to read later.
-///
-/// A failed state write prints a warning and never fails a run whose archive is written.
-fn remember(
-    ctx: &Ctx,
+fn record_of(
     manifest: &Manifest,
     policies: &db::Policies,
     path: Option<&Path>,
     node_id: &str,
     encryption: &Encryption,
-) {
+) -> state::Record {
     let mut record =
         state::Record::from_manifest(manifest, path, node_id, encryption.is_encrypted());
     record.policies = Some(state::PolicySets::of(policies));
-    if let Err(e) = state::write(&record) {
+    record
+}
+
+/// Records what was written, for `doctor` and `diff` to read later.
+///
+/// A failed state write prints a warning and never fails a run whose archive is written.
+pub fn remember(ctx: &Ctx, record: &state::Record) {
+    if let Err(e) = state::write(record) {
         ctx.term.warn(&format!(
             "the archive is written, but this tool could not remember it: {e}"
         ));
@@ -595,7 +640,17 @@ fn archive_repositories(
 ///
 /// `age -d` alone asks for a passphrase, which a recipient archive does not have, so each kind
 /// of encryption gets the line that opens it.
-fn opening_lines(encryption: &Encryption, file_name: &str) -> (String, String) {
+fn opening_lines(encryption: &Encryption, seal: &Seal<'_>, file_name: &str) -> (String, String) {
+    if let Seal::MoveCode(_) = seal {
+        return (
+            format!("age -d {file_name} | zstd -dc | tar -x"),
+            "Each rad-backup command above asks for the move code that `rad backup move --code` \
+             showed on the machine this identity moved from. On that machine, `rad backup \
+             move-code` shows it again. age -d, and rad-backup 0.5.0 or older, need the code \
+             typed exactly as shown, in capitals and with its dashes."
+                .to_string(),
+        );
+    }
     match encryption {
         Encryption::Plaintext => (
             format!("zstd -dc {file_name} | tar -x"),
@@ -631,6 +686,7 @@ fn write_sidecar(
     archive: &Path,
     manifest: &Manifest,
     encryption: &Encryption,
+    seal: &Seal<'_>,
     archived: usize,
     missing: Missing,
 ) -> Result<()> {
@@ -639,7 +695,7 @@ fn write_sidecar(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (manual, opening) = opening_lines(encryption, &file_name);
+    let (manual, opening) = opening_lines(encryption, seal, &file_name);
     let summary = format!(
         "the {} tier: {} entries, {}, {}",
         manifest.tier.as_str(),
@@ -658,7 +714,13 @@ fn write_sidecar(
             ("DID", &manifest.identity.did),
             ("CREATED", &manifest.created),
             ("SUMMARY", &summary),
-            ("ENCRYPTION", encryption.label()),
+            (
+                "ENCRYPTION",
+                match seal {
+                    Seal::MoveCode(_) => "move code",
+                    Seal::Asked | Seal::AskedAt(_) => encryption.label(),
+                },
+            ),
             ("SETTINGS", settings.note_value()),
             ("MISSING_REPOS", missing.note_value()),
             ("OPENING", &opening),
@@ -905,7 +967,11 @@ mod tests {
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample backup@laptop".to_string(),
         ]);
         for encryption in [Encryption::Plaintext, sealed, keyed] {
-            let (manual, _) = opening_lines(&encryption, "alice-z6MkAAA-20260901T000000Z.tar.zst");
+            let (manual, _) = opening_lines(
+                &encryption,
+                &Seal::Asked,
+                "alice-z6MkAAA-20260901T000000Z.tar.zst",
+            );
             for redirect in ['<', '>'] {
                 assert!(
                     !manual.contains(redirect),
@@ -920,7 +986,7 @@ mod tests {
     #[test]
     fn the_note_beside_the_archive_is_not_indented_by_the_source_that_wrote_it() {
         let keyed = Encryption::Recipients(vec!["ssh-ed25519 AAAAExample me@laptop".to_string()]);
-        let (_, opening) = opening_lines(&keyed, "alice.tar.zst.age");
+        let (_, opening) = opening_lines(&keyed, &Seal::Asked, "alice.tar.zst.age");
         for line in opening.lines() {
             // The recipients themselves are indented on purpose, as a block to read down
             assert!(

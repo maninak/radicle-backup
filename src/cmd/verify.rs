@@ -60,7 +60,7 @@ impl Report {
 }
 
 pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
-    let report = check(ctx, args)?;
+    let report = check(ctx, args, None)?;
 
     if ctx.global.json {
         ctx.term.print_json(&serde_json::json!({
@@ -118,14 +118,28 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
     })
 }
 
-pub fn check(ctx: &Ctx, args: &Verify) -> Result<Report> {
+/// Checks an archive. `secret` is what opens it when the caller already holds that, as a move
+/// holds the code it sealed with, so nothing is asked and nothing passes through the
+/// environment. Without it, the archive's passphrase is asked for as any reader asks.
+pub fn check(
+    ctx: &Ctx,
+    args: &Verify,
+    secret: Option<&zeroize::Zeroizing<String>>,
+) -> Result<Report> {
     let archive = &crate::cmd::resolve_archive(ctx, args.target.archive.as_deref())?;
-    let passphrase = crate::cmd::read_archive_passphrase(ctx, archive)?;
+    let read;
+    let passphrase = match secret {
+        Some(secret) => Some(secret),
+        None => {
+            read = crate::cmd::read_archive_passphrase(ctx, archive)?;
+            read.as_ref()
+        }
+    };
 
     let mut checks = Vec::new();
     let mut problems = Vec::new();
 
-    let reader = Reader::open(archive, passphrase.as_ref(), &ctx.identities())?;
+    let reader = Reader::open(archive, passphrase, &ctx.identities())?;
     let scan = if args.deep {
         let parent = ctx
             .global

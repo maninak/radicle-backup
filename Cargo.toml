@@ -66,6 +66,18 @@ thiserror = "2.0.21"
 zeroize = "1.9.0"
 zstd = "0.14.3"
 
+# `move` seals at a pinned scrypt work factor of 18, which unoptimized scrypt takes about a
+# minute over. Optimizing these crates alone keeps a debug move, and so the test suite, to
+# seconds.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"

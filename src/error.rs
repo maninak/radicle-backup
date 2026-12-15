@@ -59,6 +59,13 @@ pub enum Error {
     #[error("wrong passphrase")]
     WrongPassphrase,
 
+    /// A move code that does not open its archive: a typo, or a code from another move. Its
+    /// own variant, because `Refused` exits 4, and a script reading 4 as "safe to retry later"
+    /// would loop on a typo.
+    #[cfg(feature = "cli")]
+    #[error("{what}\n{remedy}")]
+    WrongMoveCode { what: String, remedy: String },
+
     /// A passphrase archive whose scrypt work factor is above what this reader accepts, found
     /// before the passphrase is tried. Its own variant, so a caller can say which factor was
     /// asked for, and because calling it a wrong passphrase tells the user a good backup is

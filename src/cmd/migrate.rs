@@ -2,9 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
+use zeroize::Zeroizing;
+
 use crate::cli::{Create, Migrate, TierArg, Verify};
-use crate::cmd::{Ctx, backup, verify};
+use crate::cmd::{Ctx, backup, move_code, verify};
+use crate::crypt::{ARCHIVE_PASSPHRASE_ENV, MOVE_WORK_FACTOR};
 use crate::error::{Error, Result};
+use crate::move_code::MoveCode;
 use crate::perms::MODE_DOC;
 
 /// The file name the retired key is renamed to.
@@ -14,7 +18,12 @@ pub(crate) const RETIRED_KEY: &str = "radicle.retired";
 const RETIRED_NOTE: &str = "RETIRED.txt";
 
 pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
-    ctx.home.require_identity()?;
+    // Before anything is read or written, so a refused combination changes nothing
+    if args.code {
+        refuse_what_a_code_cannot_take(ctx)?;
+    }
+    require_an_identity_this_move_can_take(ctx)?;
+    refuse_an_output_that_exists(&args.output)?;
 
     // The node must be proven stopped before its key is retired, because a socket that could
     // not be reached is no evidence the node is down
@@ -42,6 +51,26 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         });
     }
 
+    let nid = crate::key::Identity::read(ctx.home.public_key())?.node_id();
+    let code = match args.code {
+        true => {
+            if read_passphrase_in_env() {
+                ctx.term.detail(&format!(
+                    "{ARCHIVE_PASSPHRASE_ENV} is not used. --code seals the archive with a new \
+                     code"
+                ));
+            }
+            Some(move_code::draw()?)
+        }
+        false => None,
+    };
+    let seal = match &code {
+        Some(code) => backup::Seal::MoveCode(code),
+        // The archive's whole journey is to another machine, so it is sealed at a factor every
+        // Grove opens, rather than at what age times this machine at
+        None => backup::Seal::AskedAt(MOVE_WORK_FACTOR),
+    };
+
     let create = Create {
         output: Some(args.output.clone()),
         tier: TierArg::Full,
@@ -58,15 +87,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         true => backup::Purpose::MoveKeepingSource,
         false => backup::Purpose::Move,
     };
-    let outcome = backup::run(ctx, &create, purpose)?;
-    // `backup` carries on past a repository it cannot bundle. A move retires the key here, so
-    // an archive missing repositories must not be the one the key is retired against.
-    if outcome.is_incomplete {
-        return Err(Error::refused(
-            "the move stopped because the archive may be missing repositories",
-            "fix what the backup reported above, then run the move again",
-        ));
-    }
+    let outcome = backup::run(ctx, &create, purpose, seal)?;
     let archive = outcome.path.ok_or_else(|| {
         Error::refused(
             "a move needs an archive on disk",
@@ -74,17 +95,126 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         )
     })?;
 
+    // An archive the move did not commit to is deleted: it says the key here was retired, and
+    // a code archive opens with nothing once its code is gone
+    if let Err(e) = commit(
+        ctx,
+        args,
+        &archive,
+        outcome.is_incomplete,
+        code.as_ref(),
+        &nid,
+    ) {
+        discard(ctx, &archive);
+        return Err(e);
+    }
+    // Only now, so `diff`, `doctor` and the archive directory never name an archive a move
+    // that stopped has deleted
+    if let Some(record) = &outcome.record {
+        backup::remember(ctx, record);
+    }
+
+    // The archive carries no timer, so without these lines the new machine takes no backups
+    // and nothing says so
+    let scheduled = crate::cmd::schedule::backs_up_from_env(ctx.home.path());
+    if scheduled && !args.keep_source {
+        ctx.term.hint(
+            "the backup timer on this machine has no key to back up now. Turn it off with \
+             `rad backup schedule --off`",
+        );
+    }
+
+    ctx.term.blank();
+    ctx.term.headline("on the other machine");
+    let file_name = archive.file_name().unwrap_or_default().to_string_lossy();
+    match &code {
+        Some(_) => {
+            ctx.term.hint(&format!(
+                "copy {file_name} to the other machine. Then, to open it:"
+            ));
+            ctx.term.hint(match ctx.term.shows_pictures() {
+                true => "    in Grove, pick the file, then scan the QR code below or type the code",
+                false => "    in Grove, pick the file, then type the code below",
+            });
+            ctx.term.hint(&format!(
+                "    with rad, run `rad backup restore {file_name}` and type the code when it asks"
+            ));
+        }
+        None => {
+            ctx.term
+                .hint(&format!("copy {file_name} to the other machine, then run:"));
+            ctx.term
+                .hint(&format!("    rad backup restore {file_name}"));
+        }
+    }
+    ctx.term
+        .hint("the restore brings back your identity, policies and repositories");
+    ctx.term.hint(
+        "it then compares them with the network and warns about any repository you should not \
+         write to yet",
+    );
+    if scheduled {
+        ctx.term.hint(
+            "the archive does not carry your backup timer. Run `rad backup schedule` there \
+             with the flags you used here",
+        );
+    }
+
+    if let Some(code) = &code {
+        ctx.term.blank();
+        ctx.term.headline("the move code");
+        ctx.term.hint(
+            "only this code opens the archive. `rad backup move-code` shows it again on this \
+             machine",
+        );
+        ctx.term.blank();
+        // The key is retired and the code is kept, so a failed print fails nothing: the move
+        // is done, and the line below says where the code is
+        if let Err(e) = move_code::show(ctx, code) {
+            ctx.term.warn(&format!("could not print the code: {e}"));
+            ctx.term
+                .detail("run `rad backup move-code` to see it. The move itself finished");
+        }
+    }
+    Ok(())
+}
+
+/// The steps from the written archive to the retired key, in an order that never retires the
+/// key before its code is kept, and never keeps a code the user did not commit to.
+///
+/// A run killed before the retire confirm leaves no kept code, so a code archive is one nobody
+/// can open, which is inert. A run killed between keeping the code and the rename leaves the
+/// code beside a live key, which `rad backup move-code` refuses to show.
+fn commit(
+    ctx: &Ctx,
+    args: &Migrate,
+    archive: &Path,
+    is_incomplete: bool,
+    code: Option<&MoveCode>,
+    nid: &str,
+) -> Result<()> {
+    // `backup` carries on past a repository it cannot bundle. A move retires the key here, so
+    // an archive missing repositories must not be the one the key is retired against.
+    if is_incomplete {
+        return Err(Error::refused(
+            "the move stopped because the archive may be missing repositories",
+            "fix what the backup reported above, then run the move again",
+        ));
+    }
+
     ctx.term.blank();
     ctx.term
         .step("checking the archive before retiring the key on this machine");
+    let secret = code.map(|code| Zeroizing::new(code.as_str().to_string()));
     let report = verify::check(
         ctx,
         &Verify {
             target: crate::cli::ArchiveArg {
-                archive: Some(archive.clone()),
+                archive: Some(archive.to_path_buf()),
             },
             deep: true,
         },
+        secret.as_ref(),
     )?;
     if !report.passed() {
         for problem in &report.problems {
@@ -103,38 +233,210 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         ctx.term
             .detail("never run a node on both machines, or your identity will fork");
     } else {
-        retire(ctx, &archive)?;
-    }
-    // The archive carries no timer, so without these lines the new machine takes no backups
-    // and nothing says so
-    let scheduled = crate::cmd::schedule::backs_up_from_env(ctx.home.path());
-    if scheduled && !args.keep_source {
-        ctx.term.hint(
-            "the backup timer on this machine has no key to back up now. Turn it off with \
-             `rad backup schedule --off`",
-        );
+        confirm_retire(ctx, archive, code.is_some())?;
     }
 
-    ctx.term.blank();
-    ctx.term.headline("on the other machine");
-    let file_name = archive.file_name().unwrap_or_default().to_string_lossy();
-    ctx.term
-        .hint(&format!("copy {file_name} to the other machine, then run:"));
-    ctx.term
-        .hint(&format!("    rad backup restore {file_name}"));
-    ctx.term
-        .hint("the restore brings back your identity, policies and repositories");
-    ctx.term.hint(
-        "it then compares them with the network and warns about any repository you should not \
-         write to yet",
-    );
-    if scheduled {
-        ctx.term.hint(
-            "the archive does not carry your backup timer. Run `rad backup schedule` there \
-             with the flags you used here",
-        );
+    // Kept only now that the user said yes, and before the rename, so no kill leaves a retired
+    // key with no code. Every retiring move clears an older code of this identity, so
+    // `move-code` never shows the code of an archive an earlier move wrote.
+    let kept_at = move_code::file_path(&ctx.home);
+    match code {
+        Some(code) => {
+            move_code::write(&kept_at, code, archive, nid, !args.keep_source).map_err(|e| {
+                Error::refused(
+                    format!(
+                        "could not keep the code in {}: {}",
+                        kept_at.display(),
+                        cause(&e, &kept_at)
+                    ),
+                    match is_out_of_space(&e) {
+                        true => "free some space, then run the move again",
+                        false => "fix what stopped the write, then run the move again",
+                    },
+                )
+            })?
+        }
+        // A `--keep-source` move leaves the key live, so a code kept beside it stays usable
+        None if args.keep_source => {}
+        None => move_code::clear_for(&kept_at, nid).map_err(|e| {
+            Error::refused(
+                format!(
+                    "could not clear {}: {}",
+                    kept_at.display(),
+                    cause(&e, &kept_at)
+                ),
+                "move that file aside, then run the move again",
+            )
+        })?,
+    }
+
+    if !args.keep_source
+        && let Err(e) = retire(ctx, archive)
+    {
+        // The code would open an archive this move is deleting
+        if code.is_some()
+            && let Err(e) = std::fs::remove_file(&kept_at)
+        {
+            ctx.term
+                .warn(&format!("could not delete {}: {e}", kept_at.display()));
+            ctx.term
+                .detail("it holds the code of an archive this move deleted. Delete it yourself");
+        }
+        return Err(e);
     }
     Ok(())
+}
+
+/// Deletes an archive the move did not commit to, and the note beside it.
+fn discard(ctx: &Ctx, archive: &Path) {
+    let mut is_archive_gone = true;
+    for path in [
+        archive.to_path_buf(),
+        crate::archives::sidecar_path(archive),
+    ] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                is_archive_gone &= path != archive;
+                ctx.term
+                    .warn(&format!("could not delete {}: {e}", path.display()));
+                ctx.term.detail(
+                    "the move did not finish, so this file is of no use. Delete it yourself",
+                );
+            }
+        }
+    }
+    if is_archive_gone {
+        ctx.term.step(&format!(
+            "deleted {}, because the move did not finish",
+            archive.display()
+        ));
+    }
+}
+
+/// Refuses an archive path that already names a file. A move that stops deletes the archive
+/// it wrote, and over an existing file that would delete the user's older archive with it.
+/// A directory is fine, because the archive gets a new name inside it.
+fn refuse_an_output_that_exists(output: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(output) {
+        Ok(meta) if meta.is_dir() || (meta.is_symlink() && output.is_dir()) => Ok(()),
+        Ok(_) => Err(Error::refused(
+            format!("{} already exists", output.display()),
+            "give a path that does not exist yet, or move that file aside",
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Refuses the flags a code move cannot honour, before anything is written.
+fn refuse_what_a_code_cannot_take(ctx: &Ctx) -> Result<()> {
+    // The report `--json` prints comes from inside the backup, before the code is kept or
+    // shown, so it could not carry the code. A script gets the code alone from `--quiet`.
+    if ctx.global.json {
+        return Err(Error::refused(
+            "--code shows a code for a person to scan",
+            "run it without --json",
+        ));
+    }
+    if ctx.global.passphrase_file.is_some() {
+        return Err(Error::refused(
+            "--code makes its own code, so there is no passphrase to read",
+            "leave out --passphrase-file, and unset RAD_BACKUP_PASSPHRASE_FILE if it is set",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the archive passphrase is set in the environment, which a code move does not use.
+/// Its own function, because the name of a function that reads the environment must say so.
+fn read_passphrase_in_env() -> bool {
+    std::env::var_os(ARCHIVE_PASSPHRASE_ENV).is_some()
+}
+
+/// Refuses a home with no identity, and says what happened when a move retired its key.
+fn require_an_identity_this_move_can_take(ctx: &Ctx) -> Result<()> {
+    if ctx.home.holds_identity()? || !holds_a_retired_key(&ctx.home.keys_dir()) {
+        return ctx.home.require_identity();
+    }
+    let kept_at = move_code::file_path(&ctx.home);
+    // Only a code of this identity's retiring move, since another identity's may be kept here
+    let nid = crate::key::Identity::read(ctx.home.public_key())
+        .map(|identity| identity.node_id())
+        .ok();
+    let kept = match move_code::read(&kept_at) {
+        Ok(Some(kept)) if kept.retires_key && nid.as_deref() == Some(kept.nid.as_str()) => {
+            Some(kept)
+        }
+        _ => None,
+    };
+    let when = match &kept {
+        Some(kept) => move_code::when(&kept.written_at),
+        None => retired_on(&ctx.home.keys_dir()),
+    };
+    let what = match when {
+        Some(when) => format!("the key on this machine was retired by a move on {when}"),
+        None => "the key on this machine was retired by a move".to_string(),
+    };
+    let remedy = match kept {
+        Some(_) => "`rad backup move-code` shows the code that opens its archive".to_string(),
+        None => format!(
+            "{RETIRED_NOTE} in {} says how to put it back",
+            ctx.home.keys_dir().display()
+        ),
+    };
+    Err(Error::refused(what, remedy))
+}
+
+/// When the note beside a retired key was last written, which is when the last move ran.
+fn retired_on(keys_dir: &Path) -> Option<String> {
+    let modified = std::fs::metadata(keys_dir.join(RETIRED_NOTE))
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    let at = jiff::Timestamp::try_from(modified).ok()?;
+    Some(at.strftime("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+/// The io error alone when it is about `about`, which the line carrying it already names.
+/// Otherwise the file it is about, such as the staging file a write goes through.
+fn cause(error: &Error, about: &Path) -> String {
+    match error {
+        Error::Io { path, source } if path == about => source.to_string(),
+        Error::Io { path, source } => format!("{}: {source}", path.display()),
+        other => other.one_line(),
+    }
+}
+
+fn is_out_of_space(error: &Error) -> bool {
+    matches!(error, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::StorageFull)
+}
+
+/// Asks before the key is retired, and refuses when the answer is no.
+fn confirm_retire(ctx: &Ctx, archive: &Path, is_sealed_with_a_code: bool) -> Result<()> {
+    let mut question = format!(
+        "Retire the key on this machine? The archive at {} will hold the only usable copy.",
+        archive.display()
+    );
+    if is_sealed_with_a_code {
+        question.push_str(" The code that opens it is shown next.");
+    }
+    if ctx.term.confirm(&question)? {
+        return Ok(());
+    }
+    let remedy = match ctx.term.is_interactive() {
+        true => {
+            "run the move again when you are ready. Answer yes, or add --keep-source to keep \
+             the key on this machine"
+        }
+        false => {
+            "run the move again when you are ready. Add --yes to retire the key, or \
+             --keep-source to keep it on this machine"
+        }
+    };
+    Err(Error::refused(
+        "the key on this machine was not retired",
+        remedy,
+    ))
 }
 
 /// Renames the key so this node cannot start with it, and leaves a note saying why.
@@ -142,32 +444,6 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
 /// Two nodes running one key sign conflicting histories for the same peer, and the network
 /// sees a fork that nothing resolves.
 fn retire(ctx: &Ctx, archive: &Path) -> Result<()> {
-    let question = format!(
-        "Retire the key on this machine? The archive at {} will hold the only usable copy.",
-        archive.display()
-    );
-    if !ctx.term.confirm(&question)? {
-        // The written archive already says this machine retired its key, so a home restored
-        // from it would be told the source is safe
-        let remedy = match ctx.term.is_interactive() {
-            true => {
-                "delete that archive, then run the move again. Answer yes, or add \
-                     --keep-source to keep the key on this machine"
-            }
-            false => {
-                "delete that archive, then run the move again. Add --yes to retire the key, \
-                      or --keep-source to keep it on this machine"
-            }
-        };
-        return Err(Error::refused(
-            format!(
-                "the key on this machine was not retired. The archive at {} says it was",
-                archive.display()
-            ),
-            remedy,
-        ));
-    }
-
     let from = ctx.home.secret_key();
     let to = retired_path(&ctx.home.keys_dir());
     // The error names the source, because the key still in place is the one a user can act on

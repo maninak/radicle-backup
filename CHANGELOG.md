@@ -6,7 +6,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `rad backup move --code` seals the archive with a new random code and shows it as a QR code once the key on this machine is retired. Grove on a phone scans it to open the archive. `rad backup move-code` shows the code again.
+- The library's new `radicle_backup::move_code` module reads and makes move codes, also with `default-features = false`. `parse` reads a typed or scanned code in any case and with any separators, with `0` and `1` read as `O` and `I`, and names each group that fails its check. `MoveCode::from_letters` makes a code from random letters, and `MOVE_CODE_WORK_FACTOR` is the work factor a code archive is sealed at.
+- `restore`, `verify` and `show` ask "Move code for <file>:" for an archive sealed with a move code. The code shows as it is typed, is read in any case and with any separators, and a typo is named by its group.
 - A NixOS module, `services.radicle.backup`, that backs up the node run by nixpkgs' `services.radicle` once a day. It hands the run the node's private key from the same systemd credential the node reads it from, and refuses to run unencrypted unless told to. See "On NixOS" in the README.
+
+### Changed
+
+- `rad backup move` now seals its archive with a passphrase work factor of 18 on every machine, so Grove on a phone can open it. It used to depend on the machine's speed.
+- A `move` that stops before retiring the key, because it was declined or the archive failed its check, now deletes the archive it wrote. It used to keep it and ask you to delete it. `move` now refuses an archive path that already exists, so that it does not delete an older archive at that path.
+- `move` on a machine whose key an earlier move retired now says when that move ran and how to find its code or put the key back, and exits 4. It used to exit 1 saying there was no identity.
 
 ## [0.5.0] - 2026-11-19
 

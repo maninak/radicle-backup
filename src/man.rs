@@ -264,7 +264,8 @@ mod tests {
                     section
                         .split(['"', ','])
                         .next()
-                        .is_some_and(|name| name == verb.get_name())
+                        // Spelled as the page spells it, a hyphen escaped as `\-`
+                        .is_some_and(|name| name == roff_text(verb.get_name()))
                 })
                 .unwrap_or_else(|| panic!("`{}` has no section on the page", verb.get_name()));
             if verb.get_name() == "create" {

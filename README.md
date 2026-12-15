@@ -111,6 +111,7 @@ rad backup verify                       # do its bytes still match what it says 
 rad backup verify --deep <archive>      # ...and does it actually restore the identity it claims
 rad backup restore <archive>            # put it back
 rad backup move <output-path>           # move this identity to another machine, safely
+rad backup move-code                    # the code of the last `move --code` again
 rad backup paper                        # a printable recovery sheet, for the drawer
 rad backup prune --keep 7               # delete the older ones, keeping the newest 7
 ```
@@ -352,6 +353,15 @@ rad backup restore radicle-move.tar.zst.age      # on the new machine
 `move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine, renaming it to `keys/radicle.retired` and leaving a note beside it saying why. It is not deleted: a move that goes wrong halfway needs a way back.
 
 The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity fork. `--keep-source` skips the retirement and warns you, in those words.
+
+Without `--code`, `move` seals the archive at a passphrase work factor of 18 on every machine, so Grove on a phone can open it.
+
+```sh
+rad backup move --code ~/radicle-move.tar.zst.age
+rad backup move-code        # shows the code again, on this machine
+```
+
+With `--code`, `move` makes a random code in place of asking for a passphrase. When the move finishes, it shows the code as a QR code, which Grove on a phone scans, and as text, which `rad backup restore` asks for. The code is kept in `keys/move-code.json` beside the retired key, at mode 0600.
 
 ## Paper backups
 

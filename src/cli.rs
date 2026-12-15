@@ -247,6 +247,9 @@ pub enum Command {
     #[command(name = "move")]
     Move(Migrate),
 
+    /// Show again the code of the last `move --code`, and the archive it opens.
+    MoveCode,
+
     /// Show what changed since the last archive.
     Diff,
 
@@ -477,6 +480,14 @@ pub struct Migrate {
     /// will never run both.
     #[arg(long)]
     pub keep_source: bool,
+
+    /// Lock the archive with a new random code instead of a passphrase.
+    ///
+    /// When the move finishes, the code is shown as a QR code and as text. Grove on a phone
+    /// scans it, and `rad backup restore` asks for it typed. `rad backup move-code` shows it
+    /// again. Cannot be used with --json or --passphrase-file.
+    #[arg(long)]
+    pub code: bool,
 }
 
 #[derive(Parser, Debug, Clone)]

@@ -176,6 +176,11 @@ pub struct Identities {
     pub is_interactive: bool,
 }
 
+/// The scrypt work factor `rad backup move` seals a passphrase archive at, whatever this
+/// machine's speed: about 256 MiB and a second. The archive's whole journey is to another
+/// machine, and 18 is what Grove opens on any device, a phone included.
+pub const MOVE_WORK_FACTOR: u8 = 18;
+
 /// The highest scrypt work factor this tool raises age's limit to, about 4 GiB of memory.
 /// age's own documentation calls values above 22 a denial-of-service risk
 const MAX_SCRYPT_WORK_FACTOR: u8 = 22;
@@ -707,21 +712,8 @@ pub fn read_passphrase(
 ) -> Result<Zeroizing<String>> {
     let variable = protects.env();
     let remedy = protects.remedy_for_empty(purpose);
-    if let Some(path) = file {
-        // The read is zeroized before the trim, because the untrimmed copy holds it too
-        let untrimmed =
-            Zeroizing::new(std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?);
-        let trimmed = Zeroizing::new(untrimmed.trim_end_matches(['\n', '\r']).to_string());
-        return refuse_if_empty(trimmed, &format!("{} is empty", path.display()), remedy);
-    }
-    if let Ok(value) = std::env::var(variable) {
-        // `std::env::var` answers Ok("") for a set but empty variable, as the EnvironmentFile
-        // line `RAD_BACKUP_PASSPHRASE=` gives. Unchecked, age encrypts to the empty string.
-        return refuse_if_empty(
-            Zeroizing::new(value),
-            &format!("{variable} is empty"),
-            remedy,
-        );
+    if let Some(given) = read_given_passphrase(protects, file, remedy)? {
+        return Ok(given);
     }
     if !is_interactive {
         let file_instead = match protects.passphrase_file_flag() {
@@ -754,6 +746,124 @@ pub fn read_passphrase(
         }
     }
     Ok(first)
+}
+
+/// The passphrase from the file, else from the environment, else `None` for a prompt to ask.
+#[cfg(feature = "cli")]
+fn read_given_passphrase(
+    protects: Protects,
+    file: Option<&Path>,
+    remedy: &str,
+) -> Result<Option<Zeroizing<String>>> {
+    if let Some(path) = file {
+        // The read is zeroized before the trim, because the untrimmed copy holds it too
+        let untrimmed =
+            Zeroizing::new(std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?);
+        let trimmed = Zeroizing::new(untrimmed.trim_end_matches(['\n', '\r']).to_string());
+        return refuse_if_empty(trimmed, &format!("{} is empty", path.display()), remedy).map(Some);
+    }
+    let variable = protects.env();
+    if let Ok(value) = std::env::var(variable) {
+        // `std::env::var` answers Ok("") for a set but empty variable, as the EnvironmentFile
+        // line `RAD_BACKUP_PASSPHRASE=` gives. Unchecked, age encrypts to the empty string.
+        return refuse_if_empty(
+            Zeroizing::new(value),
+            &format!("{variable} is empty"),
+            remedy,
+        )
+        .map(Some);
+    }
+    Ok(None)
+}
+
+/// Where a move code came from, so a line about a wrong one names the thing to fix.
+#[cfg(feature = "cli")]
+pub enum MoveCodeFrom {
+    Typed,
+    Variable,
+    File(PathBuf),
+}
+
+/// Reads the move code an archive was sealed with, from the passphrase file, the environment,
+/// or the person at the terminal.
+///
+/// The prompt shows what is typed, unlike a passphrase prompt, because the code was printed in
+/// clear on the machine the identity moved from, and 41 characters typed blind go wrong. The
+/// file and the variable are the archive passphrase's, because the code is that passphrase.
+#[cfg(feature = "cli")]
+pub fn read_move_code(
+    file: Option<&Path>,
+    prompt: &str,
+    is_interactive: bool,
+) -> Result<(Zeroizing<String>, MoveCodeFrom)> {
+    const REMEDY: &str = "give the move code `rad backup move --code` showed";
+    // The file wins over the variable, so the remedy for an empty one names the one read
+    let given_remedy = match file {
+        Some(path) => format!(
+            "put the code `rad backup move --code` showed in {}",
+            path.display()
+        ),
+        None => format!(
+            "unset {ARCHIVE_PASSPHRASE_ENV} to be asked for the code, or set it to the code \
+             `rad backup move --code` showed"
+        ),
+    };
+    if let Some(given) = read_given_passphrase(Protects::Archive, file, &given_remedy)? {
+        let from = match file {
+            Some(path) => MoveCodeFrom::File(path.to_path_buf()),
+            None => MoveCodeFrom::Variable,
+        };
+        return Ok((given, from));
+    }
+    if !is_interactive {
+        return Err(Error::refused(
+            "this archive opens with a move code, and there is no terminal to ask for it",
+            format!(
+                "set {ARCHIVE_PASSPHRASE_ENV} to the code, or pass --passphrase-file with a file \
+                 that holds it"
+            ),
+        ));
+    }
+    let typed = refuse_if_empty(prompt_in_clear(prompt)?, "nothing was typed", REMEDY)?;
+    Ok((typed, MoveCodeFrom::Typed))
+}
+
+/// Asks for a line and shows it as it is typed.
+///
+/// The line lands in a buffer sized once and never regrown, so no copy of it is left behind
+/// unwiped. A line longer than the buffer is cut, and a code that long fails its check anyway.
+#[cfg(feature = "cli")]
+fn prompt_in_clear(prompt: &str) -> Result<Zeroizing<String>> {
+    use std::io::BufRead as _;
+
+    const LONGEST: usize = 1024;
+    let mut stderr = io::stderr();
+    write!(stderr, "{prompt}")
+        .and_then(|()| stderr.flush())
+        .map_err(Error::PathlessIo)?;
+    let mut line = Zeroizing::new(Vec::with_capacity(LONGEST));
+    io::stdin()
+        .lock()
+        .take(LONGEST as u64)
+        .read_until(b'\n', &mut line)
+        .map_err(Error::PathlessIo)?;
+    while line
+        .last()
+        .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
+    {
+        line.pop();
+    }
+    // `take` hands the buffer over without copying it, and `from_utf8` keeps that allocation
+    match String::from_utf8(std::mem::take(&mut *line)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(e) => {
+            drop(Zeroizing::new(e.into_bytes()));
+            Err(Error::refused(
+                "what was typed is not text this terminal could read",
+                "type the code with the letters A to Z",
+            ))
+        }
+    }
 }
 
 /// Refuses an empty passphrase whichever source it came from.

@@ -94,12 +94,20 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
         // Exit 3 when a run wrote an archive but lost a repository, the code `doctor` and
         // `diff` use for "it worked and you should look", so a timer can tell the two apart
-        None => {
-            cmd::backup::run(ctx, &cli.create, cmd::backup::Purpose::Backup).map(backup_exit_code)
-        }
-        Some(Command::Create(args)) => {
-            cmd::backup::run(ctx, args, cmd::backup::Purpose::Backup).map(backup_exit_code)
-        }
+        None => cmd::backup::run(
+            ctx,
+            &cli.create,
+            cmd::backup::Purpose::Backup,
+            cmd::backup::Seal::Asked,
+        )
+        .map(backup_exit_code),
+        Some(Command::Create(args)) => cmd::backup::run(
+            ctx,
+            args,
+            cmd::backup::Purpose::Backup,
+            cmd::backup::Seal::Asked,
+        )
+        .map(backup_exit_code),
         Some(Command::Restore(args)) => cmd::restore::run(ctx, args),
         Some(Command::Verify(args)) => cmd::verify::run(ctx, args),
         Some(Command::Ls(args)) => cmd::ls::run(ctx, args).map(|()| ExitCode::SUCCESS),
@@ -109,6 +117,7 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<ExitCode> {
         Some(Command::Doctor(args)) => cmd::doctor::run(ctx, args),
         Some(Command::Paper(args)) => cmd::paper::run(ctx, args).map(|()| ExitCode::SUCCESS),
         Some(Command::Move(args)) => cmd::migrate::run(ctx, args).map(|()| ExitCode::SUCCESS),
+        Some(Command::MoveCode) => cmd::move_code::run(ctx).map(|()| ExitCode::SUCCESS),
         Some(Command::Diff) => cmd::diff::run(ctx),
         Some(Command::Completions(_) | Command::Man) => Ok(ExitCode::SUCCESS),
     }

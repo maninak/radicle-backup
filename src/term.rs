@@ -12,6 +12,9 @@ pub enum Verbosity {
 
 pub struct Term {
     uses_colour: bool,
+    /// Whether stderr is a terminal, where a picture in block characters can be seen. In a
+    /// log it is only noise.
+    is_stderr_a_terminal: bool,
     is_interactive: bool,
     verbosity: Verbosity,
     assumes_yes: bool,
@@ -25,8 +28,10 @@ impl Term {
         let is_interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
         // NO_COLOR is honoured for any non-empty value, per the no-color.org convention
         let no_colour_env = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let is_stderr_a_terminal = io::stderr().is_terminal();
         Self {
-            uses_colour: io::stderr().is_terminal() && !no_colour_env && !force_no_colour,
+            uses_colour: is_stderr_a_terminal && !no_colour_env && !force_no_colour,
+            is_stderr_a_terminal,
             is_interactive,
             verbosity,
             assumes_yes,
@@ -104,6 +109,22 @@ impl Term {
 
     pub fn blank(&self) {
         self.narrate("");
+    }
+
+    pub fn uses_colour(&self) -> bool {
+        self.uses_colour
+    }
+
+    /// Whether [`Term::picture`] draws: not under `--quiet`, and only on a terminal.
+    pub fn shows_pictures(&self) -> bool {
+        self.verbosity == Verbosity::Normal && self.is_stderr_a_terminal
+    }
+
+    /// Prints a picture drawn in block characters, such as a QR code, exactly as given.
+    pub fn picture(&self, drawn: &str) {
+        if self.shows_pictures() {
+            self.always(drawn);
+        }
     }
 
     /// Prints machine output (JSON reports, listings, recovery sheets) to stdout.
