@@ -400,6 +400,20 @@ Or with cron, if you prefer:
 
 Point either at a destination that does not die with this disk. A second disk or another machine is the obvious answer, but a directory that a sync client already carries off the machine (MEGA, Dropbox, Drive, Syncthing) counts too, even though it shares a filesystem with your home. `doctor` cannot tell those apart, so it warns when the archive is on the same filesystem and leaves the call to you.
 
+### On NixOS
+
+The flake's NixOS module backs up the node that nixpkgs' `services.radicle` runs. It needs nixpkgs 26.05 or later. Import `rad-backup.nixosModules.default` and set:
+
+```nix
+services.radicle.backup = {
+  enable = true;
+  directory = "/mnt/backups/radicle";
+  recipients = [ "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p" ];
+};
+```
+
+Set exactly one of `recipients`, `passphraseFile` and `plaintext`. It runs daily and keeps 14 archives of the `state` tier, and `startAt`, `keep` and `tier` change that. Point `directory` at a folder on the backup disk, not at its mount point, so a missing disk leaves no folder to write into. Start a run with `systemctl start rad-backup` and read it with `journalctl -u rad-backup`. [docs/nixos.md](docs/nixos.md) has the rest, including how to restore onto such a node.
+
 ### Automatic updates
 
 The apt repository is signed and carries an `Origin` of `radicle-tools`, so `unattended-upgrades` can be pointed at it:

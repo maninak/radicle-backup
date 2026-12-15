@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
+## [Unreleased]
+
+### Added
+
+- A NixOS module, `services.radicle.backup`, that backs up the node run by nixpkgs' `services.radicle` once a day. It hands the run the node's private key from the same systemd credential the node reads it from, and refuses to run unencrypted unless told to. See "On NixOS" in the README.
+
 ## [0.5.0] - 2026-11-19
 
 ### Added
