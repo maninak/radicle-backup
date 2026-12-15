@@ -75,7 +75,13 @@ impl Destination {
                     .and_then(|file| file.sync_all())
                     .map_err(|e| Error::io(partial_path, e))?;
                 std::fs::rename(partial_path, final_path).map_err(|e| Error::io(final_path, e))?;
-                sync_directory(term, final_path.parent());
+                // A bare file name has an empty parent, which opens nothing, so it is the
+                // current directory that holds the entry
+                let directory = final_path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                sync_directory(term, Some(directory));
                 committed.set(true);
                 Ok(Some(final_path.clone()))
             }
