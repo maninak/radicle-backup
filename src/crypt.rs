@@ -955,6 +955,17 @@ struct OfferedKeys {
     skipped: Vec<String>,
 }
 
+/// Whether a line of a key file starts with `prefix`, in any case.
+#[cfg(feature = "cli")]
+fn holds_an_age_line(text: &str, prefix: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim_start_matches('\u{feff}')
+            .trim_start()
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
+}
+
 #[cfg(feature = "cli")]
 impl OfferedKeys {
     fn read(identities: &Identities) -> Result<Self> {
@@ -973,20 +984,49 @@ impl OfferedKeys {
                 continue;
             }
             // `age-keygen` writes its key under `#` comment lines, and a file may hold several
-            if let Ok(file) = age::IdentityFile::from_buffer(text.as_bytes())
-                && let Ok(keys) = file.into_identities()
-                && !keys.is_empty()
-            {
-                for key in keys {
-                    parsed.push(key);
-                    offered.push(path.clone());
+            let age_error = match age::IdentityFile::from_buffer(text.as_bytes()) {
+                Ok(file) => {
+                    if let Ok(keys) = file.into_identities()
+                        && !keys.is_empty()
+                    {
+                        for key in keys {
+                            parsed.push(key);
+                            offered.push(path.clone());
+                        }
+                        continue;
+                    }
+                    None
                 }
-                continue;
-            }
-            // The file name lets every message about this key say which file to go and find
-            let key =
-                age::ssh::Identity::from_buffer(text.as_bytes(), Some(path.display().to_string()))
-                    .map_err(|e| Error::Age(format!("{}: {e}", path.display())))?;
+                Err(e) => Some(e),
+            };
+            // The file name lets every message about this key say which file to go and find.
+            // ssh goes first, as in age's own CLI, so an age line after an ssh key hides nothing
+            let key = match age::ssh::Identity::from_buffer(
+                text.as_bytes(),
+                Some(path.display().to_string()),
+            ) {
+                Ok(key) => key,
+                // rad-backup is built without age's plugin support, so such a key is one this
+                // run cannot use, and the other keys may still open the archive
+                Err(_) if holds_an_age_line(&text, "AGE-PLUGIN-") => {
+                    skipped.push(format!(
+                        "{} is an age plugin key (such as age-plugin-yubikey), which rad-backup \
+                         cannot use",
+                        path.display()
+                    ));
+                    continue;
+                }
+                // A file that is neither, but holds an age key line, was meant as an age key,
+                // so age's reason helps where "invalid SSH identity" would not
+                Err(e) => {
+                    return Err(match &age_error {
+                        Some(age_error) if holds_an_age_line(&text, "AGE-SECRET-KEY-") => {
+                            Error::Age(format!("{}: {age_error}", path.display()))
+                        }
+                        _ => Error::Age(format!("{}: {e}", path.display())),
+                    });
+                }
+            };
             if let age::ssh::Identity::Unsupported(kind) = &key {
                 skipped.push(format!("{} is {}", path.display(), WhyUnsupported(kind)));
                 continue;
@@ -1007,7 +1047,7 @@ impl OfferedKeys {
                     "none of the --identity keys can be used. {}",
                     skipped.join(". ")
                 ),
-                "pass --identity with an ssh-ed25519, ssh-rsa or age key",
+                "pass --identity with an ssh-ed25519 or ssh-rsa key, or an age key from age-keygen",
             ));
         }
         Ok(Self {
@@ -1083,13 +1123,16 @@ impl OfferedKeys {
         let Some(culprit) = culprit else {
             return String::new();
         };
-        self.offered
+        let mut files = self
+            .offered
             .iter()
             .skip_while(|path| path.as_path() != culprit)
             .skip(1)
             .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+            .collect::<Vec<_>>();
+        // A file holding several age keys is offered once per key
+        files.dedup();
+        files.join(", ")
     }
 }
 
@@ -1621,6 +1664,32 @@ mod tests {
 
         let plaintext =
             opened_with(&archive, &[key], None).expect("the age key file opens the archive");
+
+        assert_eq!(plaintext, b"secret");
+    }
+
+    /// An age or age plugin line after an ssh key must not hide the ssh key, which age tries first
+    #[cfg(feature = "cli")]
+    #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--identity` takes
+    fn an_ssh_key_file_with_an_age_line_after_it_still_opens_the_archive() {
+        use age::secrecy::ExposeSecret;
+        let scratch = TestScratch::create("crypt-ssh-then-age");
+        let (key, recipient) = ssh_key_file(&scratch, "ssh-key-with-age-line", 21, None);
+        let archive = written_archive(
+            &scratch,
+            "ssh-then-age",
+            &Encryption::Recipients(vec![recipient]),
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&key)
+            .expect("scratch key is writable");
+        let age_key = age::x25519::Identity::generate();
+        writeln!(file, "{}", age_key.to_string().expose_secret()).expect("scratch key is writable");
+        writeln!(file, "AGE-PLUGIN-YUBIKEY-1QQQQQQQQQQ").expect("scratch key is writable");
+
+        let plaintext = opened_with(&archive, &[key], None).expect("the ssh key opens the archive");
 
         assert_eq!(plaintext, b"secret");
     }

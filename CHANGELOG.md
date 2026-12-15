@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Bash completion now offers each command's options and their values, such as `rad-backup create --<Tab>`. It used to offer only file names after a command.
+- An age key file that `--identity` cannot read now gets age's own reason, such as the line that is wrong. It used to be called an invalid SSH identity. An `age-plugin-yubikey` key, or any other age plugin key, is now named as one `rad-backup` cannot use, and the other keys are still tried. When it is the only key, `rad-backup` exits `4`.
 - A backup or `move` to a bare file name, such as `node.tar.zst.age`, no longer warns that a crash right after could lose the archive. The archive is now safely on disk before the command finishes, as with any other path.
 
 ### Security
