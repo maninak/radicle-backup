@@ -885,6 +885,11 @@ fn refuse_if_empty(
     Ok(passphrase)
 }
 
+// age 0.13 deprecates its classic x25519 and ssh recipients for its post-quantum `pq` ones.
+// An archive sealed to a `pq` recipient opens only with age 0.13 or newer, so 0.5.0 and older
+// `age` installs could not read it. Revisit, and seal to `pq`, when archives no longer need to
+// open in 0.5.0 or in Go age older than 1.3.
+#[allow(deprecated)]
 fn parse_recipients(specs: &[String]) -> Result<Vec<Box<dyn age::Recipient>>> {
     let mut recipients: Vec<Box<dyn age::Recipient>> = Vec::with_capacity(specs.len());
     for spec in specs {
@@ -1564,6 +1569,7 @@ mod tests {
     /// `age-keygen` writes its key under two comment lines, and that file is what a user keeps
     #[cfg(feature = "cli")]
     #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--recipient` takes
     fn a_key_file_as_age_keygen_writes_it_opens_the_archive_it_is_a_recipient_of() {
         use age::secrecy::ExposeSecret;
         let scratch = TestScratch::create("crypt-age-keygen");
@@ -1782,6 +1788,7 @@ mod tests {
 
     #[cfg(feature = "cli")]
     #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--recipient` takes
     fn only_a_passphrase_archive_is_the_one_that_asks_for_a_passphrase() {
         let scratch = TestScratch::create("crypt-needs-passphrase");
         let passphrase = written_archive(

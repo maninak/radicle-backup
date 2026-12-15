@@ -1602,6 +1602,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--recipient` takes
     fn an_archive_encrypted_to_a_key_is_unknown_until_a_key_is_offered_and_passes_once_it_is() {
         let scratch = TestScratch::create("doctor-keyed");
         let dir = scratch.path_of("backups");

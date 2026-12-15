@@ -469,7 +469,7 @@ Unattended-Upgrade::Allowed-Origins {
 radicle-backup = { version = "0.5", default-features = false }
 ```
 
-Without default features it has no command line, no SQLite and no file system access, so it builds for `wasm32-unknown-unknown`. A wasm build needs two things from you. One is a randomness source for `getrandom` 0.2. In a browser, depend on it with its `js` feature. Elsewhere, register one with its `custom` feature. The other is a clang that targets wasm32 and an `llvm-ar`, for zstd's C. If the defaults cannot do it, name them in `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. `ARCHIVE-FORMAT.md` is the specification, and [`tests/fixtures`](tests/fixtures/README.md) holds sample archives to test another implementation against.
+Without default features it has no command line, no SQLite and no file system access, so it builds for `wasm32-unknown-unknown`. A wasm build needs two things from you. One is a randomness source for `getrandom` 0.2 and 0.4. In a browser, depend on 0.2 with its `js` feature and on 0.4 with its `wasm_js` feature. Elsewhere, register a custom source with each. The other is a clang that targets wasm32 and an `llvm-ar`, for zstd's C. If the defaults cannot do it, name them in `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. `ARCHIVE-FORMAT.md` is the specification, and [`tests/fixtures`](tests/fixtures/README.md) holds sample archives to test another implementation against.
 
 ## Development
 

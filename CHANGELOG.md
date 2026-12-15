@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `rad backup move` now encrypts its archive with a passphrase work factor of 18 on every machine, so Grove on a phone can open it. It used to depend on the machine's speed.
 - A `move` that stops before retiring the key, because it was declined or the archive failed its check, now deletes the archive it wrote. It used to keep it and ask you to delete it. `move` now refuses an archive path that already exists, so that it does not delete an older archive at that path.
 - `move` on a machine whose key an earlier move retired now says when that move ran and how to find its code or put the key back, and exits 4. It used to exit 1 saying there was no identity.
+- `--recipient` and `--identity` now refuse an age key written in the wrong case, `AGE1...` or `age-secret-key-1...`, as `age` itself does. A `schedule` set up with such a key fails until it is set up again with the key in lowercase.
+- The library built for `wasm32-unknown-unknown` now also needs `getrandom` 0.4 with its `wasm_js` feature, beside 0.2 with `js`.
 
 ## [0.5.0] - 2026-11-19
 
