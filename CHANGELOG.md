@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `rad backup move --code` encrypts the move archive with a random code, so there is no passphrase to make up ([details](./README.md#moving-to-another-machine)). When the move finishes, it shows the code as a QR code for Grove to scan, and as 35 letters in groups of five to type. `restore`, `verify` and `show` ask for the code and name the group a typo is in. `rad backup move-code` shows the code again on this machine.
+- `rad backup move --code` encrypts the move archive with a random code, so there is no passphrase to make up ([details](./README.md#moving-with-a-code)). When the move finishes, it shows the code as a QR code for Grove to scan, and as 35 letters in groups of five to type. `restore`, `verify` and `show` ask for the code and name the group a typo is in. `rad backup move-code` shows the code again on this machine.
 - A NixOS module backs up the node that nixpkgs' `services.radicle` runs, once a day ([details](./README.md#on-nixos)). It reads the node's key from the systemd credential the node already uses, and refuses to run unencrypted unless `plaintext` is set. Its options are under `services.radicle.backup`.
 - For library users, `radicle_backup::move_code` reads and makes move codes, also with `default-features = false`. `ARCHIVE-FORMAT.md` specifies them for other implementations.
 

@@ -40,6 +40,14 @@ sudo apt install radicle-backup
 
 Updates arrive through `apt upgrade` like anything else, and through `unattended-upgrades` if you enable this origin for it (see [Automatic updates](#automatic-updates)).
 
+### NixOS
+
+```nix
+inputs.rad-backup.url = "github:maninak/radicle-backup";
+```
+
+`rad-backup.packages.<system>.default` is the tool. To back up a `services.radicle` node on a schedule, see [On NixOS](#on-nixos).
+
 ### Prebuilt binary
 
 ```sh
@@ -248,6 +256,9 @@ Everything is unpacked into a staging directory first and every digest is checke
 
 A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites existing data and names what it replaces. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled. The comparison at the end needs a node, so `restore` starts one if needed and stops it again.
 
+[//]: # (The old heading's anchor. Links already sent out still use it.)
+<a id="the-fork-hazard-and-what-this-does-about-it"></a>
+
 ### Diverged history, and what this does about it
 
 Radicle signs your work in each repository with your key. Say you restore a backup taken before your last push. The restored repository is now behind what other nodes already hold from you. If you commit and push on top of it, you sign a second, conflicting history under your own identity. Other nodes cannot merge the two.
@@ -354,14 +365,16 @@ rad backup restore radicle-move.tar.zst.age      # on the new machine
 
 The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity diverge. `--keep-source` skips the retirement and warns you, in those words.
 
-Without `--code`, `move` encrypts the archive at a passphrase work factor of 18 on every machine, so Grove on a phone can open it.
+A move archive also opens in [Grove](https://grove.radicle.tools), even on a phone.
+
+### Moving with a code
 
 ```sh
 rad backup move --code ~/radicle-move.tar.zst.age
 rad backup move-code        # shows the code again, on this machine
 ```
 
-With `--code`, `move` makes a random code in place of asking for a passphrase. When the move finishes, it shows the code as a QR code, which Grove on a phone scans, and as text, which `rad backup restore` asks for. The code is kept in `keys/move-code.json` beside the retired key, at mode 0600.
+`--code` encrypts the archive with a random code, so there is no passphrase to make up. When the move finishes, it shows the code as a QR code for Grove to scan, and as letters to type into `rad backup restore`. The code is kept in `keys/move-code.json`, readable only by you.
 
 ## Paper backups
 
@@ -422,7 +435,7 @@ services.radicle.backup = {
 };
 ```
 
-Set exactly one of `recipients`, `passphraseFile` and `plaintext`. It runs daily and keeps 14 archives of the `state` tier, and `startAt`, `keep` and `tier` change that. Point `directory` at a folder on the backup disk, not at its mount point, so a missing disk leaves no folder to write into. Start a run with `systemctl start rad-backup` and read it with `journalctl -u rad-backup`. [docs/nixos.md](docs/nixos.md) has the rest, including how to restore onto such a node.
+Set exactly one of `recipients`, `passphraseFile` and `plaintext`. By default it backs up the `state` tier daily and keeps 14 archives, and `tier`, `startAt` and `keep` change that. Point `directory` at a folder on the backup disk, not at its mount point, so a missing disk leaves no folder to write into. [docs/nixos.md](docs/nixos.md) has the rest, including how to restore onto such a node.
 
 ### Automatic updates
 

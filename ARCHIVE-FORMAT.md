@@ -126,16 +126,16 @@ The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must no
 
 ## Move codes
 
-`rad backup move --code` encrypts the archive with a move code in place of a passphrase. The archive is an ordinary age scrypt file, and the code as printed is its passphrase, so `age -d` opens it given the code exactly as shown, in capitals and with its dashes.
+`rad backup move --code` encrypts the archive with a random move code in place of a passphrase. The archive is an ordinary age scrypt file whose passphrase is the code exactly as printed, in capitals and with its dashes, so `age -d` opens it given that code.
 
-A code is 7 groups of 5 capital letters, for example `JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF`:
+A code is 7 groups of 5 capital letters, such as `JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-GXGHV-HFIFF`.
 
-- The alphabet is A to Z, valued 0 to 25. Each group is 4 random letters, then a check letter. Groups are numbered 1 to 7.
-- The check letter of group p is Luhn mod 26 over the values `[p - 1, l1, l2, l3, l4]`. Walking from the rightmost value leftwards, double every other value starting with the rightmost, replace a doubled value v by `v / 26 + v % 26`, sum, and the check is `(26 - sum % 26) % 26`. The group's position in the sum makes a swap of two whole groups fail.
-- The canonical form is the seven groups in capitals joined by `-`, 41 characters. That string is the age passphrase.
-- A reader may accept the code in any case and with any separators, and may read `0` as `O` and `1` as `I`, because the alphabet has no digits. It hands age the canonical form.
+- Letters A to Z have the values 0 to 25. Each group is 4 random letters and then a check letter. Groups are numbered 1 to 7.
+- The check letter of group p is Luhn mod 26 over `[p - 1, l1, l2, l3, l4]`. From the rightmost value leftwards, double every other value, starting with the rightmost. Replace each doubled value v with `v / 26 + v % 26`, and sum all five. The check is `(26 - sum % 26) % 26`. Because p is in the sum, swapping two whole groups fails the check.
+- The passphrase is the 7 groups in capitals joined by `-`, 41 characters.
+- A reader may accept any case and any separators, and read `0` as `O` and `1` as `I`. It hands age the 41-character form above.
 
-The scrypt work factor marks a code archive. Factor 8 means a move code of this grammar, and a reader asks for a code there and parses what is typed. At any other factor a reader passes the text as typed. Factors 1 to 7 and 9 are kept for later code grammars, and until one is defined they are ordinary passphrase archives. A reader that meets a 35-letter text at factor 8 which fails the checks still tries it as typed, so a passphrase archive written at 8 by hand opens. `tests/fixtures/move-code-vectors.json` holds codes and spellings to test a reader against.
+Scrypt work factor 8 marks an archive encrypted with a move code. There a reader asks for a code and parses what is typed. Text that is not a valid code is still tried as typed, so a passphrase archive written at factor 8 by hand opens. At any other factor a reader uses the text as typed. Factors 1 to 7 and 9 are reserved for later code formats. `tests/fixtures/move-code-vectors.json` holds codes and spellings to test a reader against.
 
 ## Compatibility rules
 
