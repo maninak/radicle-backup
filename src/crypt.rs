@@ -893,7 +893,16 @@ fn refuse_if_empty(
 fn parse_recipients(specs: &[String]) -> Result<Vec<Box<dyn age::Recipient>>> {
     let mut recipients: Vec<Box<dyn age::Recipient>> = Vec::with_capacity(specs.len());
     for spec in specs {
-        let spec = spec.trim();
+        let given = spec.trim();
+        // Bech32 allows a key in all capitals and refuses only mixed case. age 0.13 takes
+        // lowercase only, and a `schedule` set up with `AGE1...` would stop backing up.
+        let lowered;
+        let spec = if given.starts_with("AGE1") && !given.bytes().any(|b| b.is_ascii_lowercase()) {
+            lowered = given.to_ascii_lowercase();
+            lowered.as_str()
+        } else {
+            given
+        };
         if let Ok(recipient) = age::x25519::Recipient::from_str(spec) {
             recipients.push(Box::new(recipient));
             continue;
@@ -903,11 +912,31 @@ fn parse_recipients(specs: &[String]) -> Result<Vec<Box<dyn age::Recipient>>> {
             continue;
         }
         return Err(Error::refused(
-            format!("`{spec}` is not a public key an archive can be encrypted to"),
+            format!("`{given}` is not a public key an archive can be encrypted to"),
             "pass an age public key (age1...) or an ssh public key (ssh-ed25519 AAAA...)",
         ));
     }
     Ok(recipients)
+}
+
+/// The key file text with each age secret key written all in lowercase put in capitals.
+///
+/// Bech32 allows either single case and refuses only mixed case, which age 0.13 still does.
+/// age 0.13 parses capitals only, and 0.5.0 opened archives with a lowercase key. The copy is
+/// sized up front and a case change keeps its length, so it never grows and leaves no unwiped
+/// partial copy of the key behind.
+#[cfg(feature = "cli")]
+fn age_keys_in_capitals(text: &str) -> Zeroizing<String> {
+    let mut keys = Zeroizing::new(String::with_capacity(text.len()));
+    for line in text.split_inclusive('\n') {
+        let key = line.trim();
+        if key.starts_with("age-secret-key-1") && !key.bytes().any(|b| b.is_ascii_uppercase()) {
+            keys.extend(line.chars().map(|c| c.to_ascii_uppercase()));
+        } else {
+            keys.push_str(line);
+        }
+    }
+    keys
 }
 
 /// The `--identity` key files as age wants them, with a record of what unlocking each did.
@@ -935,8 +964,9 @@ impl OfferedKeys {
         let mut skipped = Vec::new();
         for path in &identities.files {
             // The buffer holds a private key, so it is wiped at the end of this iteration
-            let text =
+            let read =
                 Zeroizing::new(std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?);
+            let text = age_keys_in_capitals(&read);
             if let Ok(identity) = age::x25519::Identity::from_str(text.trim()) {
                 parsed.push(Box::new(identity));
                 offered.push(path.clone());
@@ -1593,6 +1623,65 @@ mod tests {
             opened_with(&archive, &[key], None).expect("the age key file opens the archive");
 
         assert_eq!(plaintext, b"secret");
+    }
+
+    /// Bech32 allows a key in all capitals, which a key read off a QR code or a printout can
+    /// be, and a `schedule` set up with one before age 0.13 must keep backing up
+    #[cfg(feature = "cli")]
+    #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--recipient` takes
+    fn a_recipient_in_capitals_encrypts_to_the_same_key_as_its_lowercase_form() {
+        use age::secrecy::ExposeSecret;
+        let scratch = TestScratch::create("crypt-capitals");
+        let identity = age::x25519::Identity::generate();
+        let recipient = identity.to_public().to_string().to_uppercase();
+        let archive = written_archive(
+            &scratch,
+            "capitals",
+            &Encryption::Recipients(vec![recipient]),
+        );
+        let key = scratch_path(&scratch, "capitals-key");
+        let mut file = crate::perms::create_private_file(&key).expect("scratch file is creatable");
+        writeln!(file, "{}", identity.to_string().expose_secret())
+            .expect("scratch key file is writable");
+
+        let plaintext = opened_with(&archive, &[key], None).expect("the lowercase key opens it");
+
+        assert_eq!(plaintext, b"secret");
+    }
+
+    /// Bech32 allows a key in all lowercase too, and 0.5.0 opened archives with one, so a
+    /// restore must not stop at the user's own key
+    #[cfg(feature = "cli")]
+    #[test]
+    #[allow(deprecated)] // a classic age key, the kind `--recipient` takes
+    fn a_secret_key_in_lowercase_opens_the_archive_its_key_is_a_recipient_of() {
+        use age::secrecy::ExposeSecret;
+        let scratch = TestScratch::create("crypt-lowercase");
+        let identity = age::x25519::Identity::generate();
+        let recipient = identity.to_public().to_string();
+        let archive = written_archive(
+            &scratch,
+            "lowercase",
+            &Encryption::Recipients(vec![recipient.clone()]),
+        );
+        let secret = identity.to_string().expose_secret().to_lowercase();
+        let bare = scratch_path(&scratch, "lowercase-bare");
+        let keygen = scratch_path(&scratch, "lowercase-keygen");
+        for (path, text) in [
+            (&bare, format!("{secret}\n")),
+            (&keygen, format!("# public key: {recipient}\n{secret}\n")),
+        ] {
+            let mut file =
+                crate::perms::create_private_file(path).expect("scratch file is creatable");
+            write!(file, "{text}").expect("scratch key file is writable");
+        }
+
+        for key in [bare, keygen] {
+            let plaintext = opened_with(&archive, std::slice::from_ref(&key), None)
+                .expect("the lowercase key opens the archive");
+            assert_eq!(plaintext, b"secret");
+        }
     }
 
     /// An empty passphrase file is a mistake. After `touch pass`, a scheduled restore would
