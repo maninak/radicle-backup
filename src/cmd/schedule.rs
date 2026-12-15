@@ -66,7 +66,7 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
             ));
         }
         ctx.term
-            .ok("the timer is off; the unit files are still there");
+            .ok("the timer is off. The unit files are still there");
         ctx.term.hint("turn it back on with `rad backup schedule`");
         return Ok(());
     }

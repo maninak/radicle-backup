@@ -422,7 +422,7 @@ pub struct Restore {
     #[arg(long)]
     pub replay_policies: bool,
 
-    /// Rebuild the key from a recovery sheet's 24 words instead of from an archive.
+    /// Rebuild the key from a recovery sheet's 24-word recovery phrase instead of from an archive.
     ///
     /// This restores only your identity key. It brings back no policies and no repositories.
     /// Use it when you have the recovery sheet and no archive.
@@ -460,7 +460,7 @@ pub struct Paper {
     #[arg(long, short = 'o', value_name = "PATH")]
     pub output: Option<PathBuf>,
 
-    /// Put the key on the sheet as 24 words instead of the key file.
+    /// Put the key on the sheet as a 24-word recovery phrase instead of the key file.
     ///
     /// The words are your key with no passphrase on it. Keep the sheet as safe as cash. You
     /// can restore from the words alone, and they survive a bad photocopy.

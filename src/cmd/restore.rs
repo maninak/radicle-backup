@@ -519,7 +519,7 @@ fn retire_any_displaced_key(ctx: &Ctx, staging: &Path) -> Result<()> {
     }
     write_displaced_note(ctx, &to, here.as_deref(), kept.as_deref())?;
     ctx.term
-        .step(&format!("kept the displaced key as {}", to.display()));
+        .step(&format!("kept the replaced key as {}", to.display()));
     Ok(())
 }
 

@@ -342,7 +342,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         && let Err(e) = prune(ctx, path, &manifest, keep)
     {
         ctx.term.warn(&format!(
-            "the archive is written, but older ones were not swept: {e}"
+            "the archive is written, but older ones were not pruned: {e}"
         ));
     }
     let record = record_of(&manifest, &policies, path.as_deref(), &node_id, &encryption);
@@ -435,7 +435,10 @@ fn dry_run(
         ))?;
     }
     if selected.is_empty() {
-        term.print("  no repositories, only the identity and its paperwork")?;
+        term.print(match tier {
+            Tier::Identity => "  no repositories, only the identity key and its config",
+            _ => "  no repositories, only the identity key, its config and its policies",
+        })?;
     }
     term.blank();
     term.ok(&format!(

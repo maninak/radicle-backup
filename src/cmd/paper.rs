@@ -151,7 +151,7 @@ fn qr_svg(text: &str) -> Result<Zeroizing<String>> {
     let code = QrCode::new(text.as_bytes()).map_err(|e| {
         Error::refused(
             format!("could not fit the key into a QR code: {e}"),
-            "use --words to put the key on the sheet as 24 words",
+            "use --words to put the key on the sheet as a 24-word recovery phrase",
         )
     })?;
     // `qrcode` leaves unwiped intermediates and partial copies from each `String` growth,

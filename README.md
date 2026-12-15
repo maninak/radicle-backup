@@ -331,7 +331,7 @@ rad-backup diff || rad-backup      # take a new archive only when something chan
 
 It exits `0` when nothing has changed and `3` when something has. That includes a new or removed repository, new work of yours, and any change to what you seed, follow or block. Right after an upgrade, `diff` can only compare how many repositories you seed and peers you follow. Your next backup lets it name each one.
 
-## Keeping the pile tidy
+## Pruning old archives
 
 ```sh
 rad backup ls                       # every archive of this identity, newest first
@@ -370,7 +370,7 @@ rad backup paper --output sheet.html      # then open it in a browser and print 
 rad backup paper --words --output sheet.html
 ```
 
-A one-page sheet with your DID, your key's fingerprint, a QR code, and either the key file itself or the 24 words that rebuild it.
+A one-page sheet with your DID, your key's fingerprint, a QR code, and either the key file itself or the 24-word recovery phrase that rebuilds it.
 
 `--words` renders the key as a BIP-39 mnemonic, which survives a bad photocopy and can be typed back by a person who has nothing but the sheet:
 

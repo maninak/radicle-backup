@@ -1027,7 +1027,7 @@ fn a_private_selection_leaves_out_the_repository_rad_calls_public() {
 }
 
 #[test]
-fn a_state_archive_carries_the_paperwork_but_not_the_repositories() {
+fn a_state_archive_includes_the_policies_but_not_the_repositories() {
     let fixture = Fixture::create("state-tier");
     let backups = fixture.path("backups");
 
