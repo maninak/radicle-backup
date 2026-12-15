@@ -46,7 +46,7 @@ Keys are camelCase. Unknown keys must be ignored, and unknown values of `tier` a
 ```json
 {
   "format": 1,
-  "tool": { "name": "rad-backup", "version": "0.5.0" },
+  "tool": { "name": "rad-backup", "version": "0.6.0" },
   "created": "2026-08-14T16:56:09Z",
   "tier": "state",
   "repoSelection": "private",
@@ -162,6 +162,6 @@ Nobody vouches for an archive: it arrives from wherever it was kept. Three of it
 | Version | Released | Changes |
 |---|---|---|
 | 1 | 0.1.0 | The format described here. |
-| 1 | unreleased | Documented move codes. No format change. |
+| 1 | 0.6.0 | Documented move codes. No format change. |
 
 `rad backup` 0.5.0 and later refuse an entry that is not a regular file, and a name outside the one spelling the format allows. No version of `rad backup` wrote either.
