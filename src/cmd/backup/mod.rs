@@ -181,13 +181,14 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         std::io::stdout().is_terminal(),
     )?;
 
-    let scratch_parent = ctx
-        .global
-        .temp_dir
-        .clone()
-        .or_else(|| destination.directory())
-        .unwrap_or_else(std::env::temp_dir);
-    let scratch = Scratch::create(&scratch_parent)?;
+    let temp_dir = ctx.global.temp_dir.as_deref();
+    let parent = scratch_parent(temp_dir, purpose, home.path(), destination.directory())?;
+    let scratch = match purpose {
+        Purpose::Move | Purpose::MoveKeepingSource => {
+            crate::cmd::create_for_the_key(&parent, temp_dir.is_some())?
+        }
+        Purpose::Backup => Scratch::create(&parent)?,
+    };
 
     let mut manifest = Manifest {
         format: manifest::FORMAT_VERSION,
@@ -921,8 +922,42 @@ fn read_hostname() -> Option<String> {
         })
 }
 
+/// Where a backup makes its working files. A move's archive may be bound for a synced folder or
+/// a stick, so a move makes its bundles and snapshots beside the Radicle home.
+fn scratch_parent(
+    temp_dir: Option<&Path>,
+    purpose: Purpose,
+    home: &Path,
+    destination: Option<PathBuf>,
+) -> Result<PathBuf> {
+    match purpose {
+        Purpose::Move | Purpose::MoveKeepingSource => crate::cmd::beside_the_home(temp_dir, home),
+        Purpose::Backup => Ok(temp_dir
+            .map(Path::to_path_buf)
+            .or(destination)
+            .unwrap_or_else(std::env::temp_dir)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_move_never_makes_working_files_beside_its_archive() {
+        use super::{Purpose, scratch_parent};
+        use std::path::{Path, PathBuf};
+        let home = Path::new("/home/a/.radicle");
+        let synced = Some(PathBuf::from("/home/a/MEGA"));
+        for purpose in [Purpose::Move, Purpose::MoveKeepingSource] {
+            let parent = scratch_parent(None, purpose, home, synced.clone()).unwrap_or_default();
+            assert_eq!(parent, Path::new("/home/a"), "{purpose:?}");
+            let given = Path::new("/var/tmp/mine");
+            let parent = scratch_parent(Some(given), purpose, home, synced.clone());
+            assert_eq!(parent.unwrap_or_default(), given, "{purpose:?}");
+        }
+        let parent = scratch_parent(None, Purpose::Backup, home, synced.clone());
+        assert_eq!(parent.unwrap_or_default(), Path::new("/home/a/MEGA"));
+    }
+
     #[test]
     fn the_dry_run_headline_agrees_in_article_and_count() {
         assert_eq!(

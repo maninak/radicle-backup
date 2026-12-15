@@ -198,10 +198,22 @@ fn move_code_typo(groups: &[u8], from: &MoveCodeFrom) -> Error {
 
 /// Text that is not shaped like a code and did not open the archive as given either.
 fn not_a_move_code(archive: &Path, typed: &str, from: &MoveCodeFrom) -> Error {
+    // A variable or file may hold the user's ordinary passphrase, and its length or alphabet
+    // would land in logs, so only what was typed at the prompt is described
     let holder = match from {
-        MoveCodeFrom::Typed => "the move code typed".to_string(),
-        MoveCodeFrom::Variable => crate::crypt::ARCHIVE_PASSPHRASE_ENV.to_string(),
-        MoveCodeFrom::File(path) => path.display().to_string(),
+        MoveCodeFrom::Typed => "the move code typed",
+        MoveCodeFrom::Variable | MoveCodeFrom::File(_) => {
+            let source = match from {
+                MoveCodeFrom::File(path) => path.display().to_string(),
+                _ => crate::crypt::ARCHIVE_PASSPHRASE_ENV.to_string(),
+            };
+            return Error::WrongMoveCode {
+                what: format!(
+                    "{source} does not hold a move code, which is 35 letters in 7 groups of 5"
+                ),
+                remedy: fix_the_code(from, ""),
+            };
+        }
     };
     // A Greek or Cyrillic keyboard types lookalikes the grammar drops, and counting what is
     // left would name a length the user cannot see
@@ -337,9 +349,60 @@ pub fn resolve_archive(ctx: &Ctx, given: Option<&Path>) -> Result<PathBuf> {
 /// Database snapshots and git bundles become files here first, because tar needs a size before
 /// it takes content. Callers create it beside their output, on a filesystem the user chose, so
 /// a private repository stays out of a shared temporary directory. `backup --stdout` has no
-/// output directory, so it uses the system's temporary one unless `--temp-dir` is given.
+/// output directory, so it uses the system's temporary one unless `--temp-dir` is given. Work
+/// that unpacks the key uses [`beside_the_home`] instead.
 pub struct Scratch {
     path: PathBuf,
+}
+
+/// Where work that unpacks or bundles the key goes: `--temp-dir` when given, else beside the
+/// Radicle home, on a disk that already holds the key.
+///
+/// Never beside an archive, because an archive's folder may be synced or on a stick, and its
+/// client could upload the unencrypted key before the work is removed.
+pub fn beside_the_home(temp_dir: Option<&Path>, home: &Path) -> Result<PathBuf> {
+    if let Some(dir) = temp_dir {
+        return Ok(dir.to_path_buf());
+    }
+    match home.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+        // A relative home of one component, `.` included, works in the current directory
+        Some(_) => Ok(PathBuf::from(".")),
+        None if home.as_os_str().is_empty() => Err(Error::refused(
+            "the Radicle home is an empty path, so there is no folder beside it for working files",
+            PICK_A_TEMP_DIR,
+        )),
+        None => Err(Error::refused(
+            format!(
+                "{} has no folder beside it for working files",
+                home.display()
+            ),
+            PICK_A_TEMP_DIR,
+        )),
+    }
+}
+
+const PICK_A_TEMP_DIR: &str = "pass --temp-dir with a folder on a disk no sync client or stick \
+                               carries off this machine, then run the command again";
+
+/// Creates working files at [`beside_the_home`], and names `--temp-dir` when that fails.
+pub fn private_scratch(temp_dir: Option<&Path>, home: &Path) -> Result<Scratch> {
+    create_for_the_key(&beside_the_home(temp_dir, home)?, temp_dir.is_some())
+}
+
+/// Creates working files in `parent`, which [`beside_the_home`] chose, and names `--temp-dir`
+/// when that fails and the user did not already give one.
+pub fn create_for_the_key(parent: &Path, temp_dir_given: bool) -> Result<Scratch> {
+    Scratch::create(parent).map_err(|e| match e {
+        Error::Io { .. } if !temp_dir_given => Error::refused(
+            format!(
+                "could not make working files beside your Radicle home, in {}: {e}",
+                parent.display()
+            ),
+            PICK_A_TEMP_DIR,
+        ),
+        other => other,
+    })
 }
 
 impl Scratch {

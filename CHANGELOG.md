@@ -30,6 +30,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
+- `move` and `verify --deep` now unpack and check an archive beside the Radicle home, unless `--temp-dir` is given. They used to do it beside the archive, so the unencrypted private key sat in the archive's folder while the check ran, and stayed there if the check was interrupted. If that folder is synced, its client could upload the key. If an earlier `move` or `verify --deep` was interrupted, look in the archive's folder for a `.rad-backup-<number>` folder and delete it.
 - `age` and `ssh-key` are updated to fix RUSTSEC-2023-0071, an RSA timing leak in the code that opens an archive with an ssh-rsa `--identity`.
 - The same updates and a `serde_json` update clear five advisories in code a release build of `rad backup` never runs: RUSTSEC-2026-0387, RUSTSEC-2026-0620, RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 

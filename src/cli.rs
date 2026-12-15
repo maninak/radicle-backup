@@ -158,8 +158,9 @@ pub struct Global {
     ///
     /// These are copies of node databases and repositories, and the copy a restore checks
     /// before it moves anything into place. By default they go next to the archive being
-    /// written or read, or next to the Radicle home being restored into. With `--stdout`
-    /// there is no archive file, so they go to the system temporary directory. Set this when
+    /// written, or next to the Radicle home for `restore`, `move` and `verify --deep`, which
+    /// unpack the private key. With `--stdout` there is no archive file, so they go to the
+    /// system temporary directory. Set this when
     /// that disk is small or read-only, or when private repository data must not appear there.
     #[arg(
         long,

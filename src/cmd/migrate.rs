@@ -272,7 +272,7 @@ fn commit(
     }
 
     if !args.keep_source
-        && let Err(e) = retire(ctx, archive)
+        && let Err(e) = retire(ctx, archive, code.is_some())
     {
         // The code would open an archive this move is deleting
         if code.is_some()
@@ -444,7 +444,7 @@ fn confirm_retire(ctx: &Ctx, archive: &Path, is_encrypted_with_a_code: bool) -> 
 ///
 /// Two nodes running one key sign conflicting histories for the same peer, and the network
 /// sees a divergence that nothing resolves.
-fn retire(ctx: &Ctx, archive: &Path) -> Result<()> {
+fn retire(ctx: &Ctx, archive: &Path, has_a_code: bool) -> Result<()> {
     let from = ctx.home.secret_key();
     let to = retired_path(&ctx.home.keys_dir());
     // The error names the source, because the key still in place is the one a user can act on
@@ -475,6 +475,7 @@ fn retire(ctx: &Ctx, archive: &Path) -> Result<()> {
                 &retired_as,
                 &crate::cmd::rfc3339_stamp(jiff::Timestamp::now()),
                 archive,
+                has_a_code,
             );
             if let Err(e) = crate::perms::write_atomically(&note_path, note.as_bytes(), MODE_DOC) {
                 ctx.term.warn(&format!(
@@ -521,8 +522,14 @@ fn read_former_note(path: &Path) -> FormerNote {
 }
 
 /// The text of `RETIRED.txt` after this retirement, appended to what it `already` said.
-fn retirement_note(already: Option<&str>, retired_as: &str, when: &str, archive: &Path) -> String {
-    let addition = format!(
+fn retirement_note(
+    already: Option<&str>,
+    retired_as: &str,
+    when: &str,
+    archive: &Path,
+    has_a_code: bool,
+) -> String {
+    let mut addition = format!(
         "This identity was moved to another machine on {when}.\n\
          \n\
          The key that used to be at keys/radicle is now beside this note as {retired_as}.\n\
@@ -535,6 +542,12 @@ fn retirement_note(already: Option<&str>, retired_as: &str, when: &str, archive:
          The archive it was moved with: {}\n",
         archive.display()
     );
+    if has_a_code {
+        addition.push_str(
+            "keys/move-code.json holds the code that opens that archive. Delete both once the\n\
+             other machine runs your node.\n",
+        );
+    }
     match already {
         Some(already) => format!("{already}\n{addition}"),
         None => addition,
@@ -590,6 +603,7 @@ mod tests {
             RETIRED_KEY,
             "2026-01-02T03:04:05Z",
             Path::new("/backups/first.tar.zst"),
+            false,
         );
         assert!(first.contains("as radicle.retired.\n"), "{first}");
         assert!(first.contains("/backups/first.tar.zst"), "{first}");
@@ -599,6 +613,7 @@ mod tests {
             "radicle.retired.2",
             "2026-03-04T05:06:07Z",
             Path::new("/backups/second.tar.zst"),
+            false,
         );
         assert!(second.contains("as radicle.retired.2.\n"), "{second}");
         assert!(second.contains("/backups/first.tar.zst"), "{second}");

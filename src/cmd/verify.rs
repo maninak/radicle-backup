@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::cli::Verify;
-use crate::cmd::{Ctx, Scratch};
+use crate::cmd::Ctx;
 use crate::container::Reader;
 use crate::db;
 use crate::error::{EXIT_CHECKS_FAILED, Result};
@@ -141,12 +141,7 @@ pub fn check(
 
     let reader = Reader::open(archive, passphrase, &ctx.identities())?;
     let scan = if args.deep {
-        let parent = ctx
-            .global
-            .temp_dir
-            .clone()
-            .unwrap_or_else(|| archive.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let scratch = Scratch::create(&parent)?;
+        let scratch = crate::cmd::private_scratch(ctx.global.temp_dir.as_deref(), ctx.home.path())?;
         let staging = scratch.path_of("home");
         let scan = reader.unpack(archive, &staging)?;
         check_unpacked_home(&staging, &scan.manifest, &mut checks, &mut problems)?;

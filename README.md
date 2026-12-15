@@ -374,7 +374,7 @@ rad backup move --code ~/radicle-move.tar.zst.age
 rad backup move-code        # shows the code again, on this machine
 ```
 
-`--code` encrypts the archive with a random code, so there is no passphrase to make up. When the move finishes, it shows the code as a QR code for Grove to scan, and as letters to type into `rad backup restore`. The code is kept in `keys/move-code.json`, readable only by you.
+`--code` encrypts the archive with a random code, so there is no passphrase to make up. When the move finishes, it shows the code as a QR code for Grove to scan, and as letters to type into `rad backup restore`. The code is kept in `keys/move-code.json`, readable only by you. Together with the archive it gives back the identity, so delete both once the other machine runs your node.
 
 ## Paper backups
 
@@ -465,7 +465,7 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
-| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, and the staging copy a restore is checked in. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory. |
+| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, and the staging copy a restore is checked in. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory, and `move` and `verify --deep`, which work beside the Radicle home. |
 | `XDG_STATE_HOME` | Where this tool remembers what it last wrote. Holds no secrets. |
 
 ## What this tool doesn't do
