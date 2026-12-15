@@ -3,8 +3,9 @@
 #[cfg(feature = "cli")]
 use std::path::Path;
 
-use ssh_key::rand_core::OsRng;
-use ssh_key::{LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
+use ssh_key::getrandom::SysRng;
+use ssh_key::rand_core::TryRng as _;
+use ssh_key::{Cipher, Kdf, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -13,8 +14,14 @@ use crate::error::{Error, Result};
 const MULTICODEC_ED25519_PUB: [u8; 2] = [0xed, 0x01];
 /// The comment `rad auth` writes into the key file, so an unprotected key rebuilt from a seed
 /// matches `rad`'s byte for byte. An encrypted one never can, because its salt and ciphertext
-/// come from `OsRng`.
+/// come from the operating system's random source.
 const RADICLE_KEY_COMMENT: &str = "radicle";
+/// The bcrypt rounds `rad auth` encrypts a key at, the default of the ssh-key 0.6 heartwood
+/// uses. ssh-key 0.7 defaults to 32, which would make a rebuilt key slower for `rad` to unlock
+/// than the one it replaces. Revisit when heartwood moves to ssh-key 0.7.
+const RADICLE_KEY_BCRYPT_ROUNDS: u32 = 16;
+/// The salt length `rad auth` writes, ssh-key's default in both 0.6 and 0.7
+const RADICLE_KEY_SALT_BYTES: usize = 16;
 
 /// A public key, and the two names Radicle shows it under.
 pub struct Identity {
@@ -177,10 +184,30 @@ pub fn openssh_from_seed(
     let mut key = PrivateKey::new(keypair.into(), RADICLE_KEY_COMMENT)?;
     key.set_comment(RADICLE_KEY_COMMENT);
     let key = match passphrase {
-        Some(passphrase) => key.encrypt(&mut OsRng, passphrase.as_bytes())?,
+        Some(passphrase) => encrypt_as_rad_does(&key, passphrase)?,
         None => key,
     };
     Ok(key.to_openssh(LineEnding::LF)?)
+}
+
+/// Encrypts a key with the cipher, KDF and rounds `rad auth` uses, which is what ssh-key 0.6's
+/// `encrypt` did with its own defaults.
+fn encrypt_as_rad_does(key: &PrivateKey, passphrase: &Zeroizing<String>) -> Result<PrivateKey> {
+    let mut rng = SysRng;
+    let mut salt = vec![0u8; RADICLE_KEY_SALT_BYTES];
+    let unavailable = |e: ssh_key::getrandom::Error| {
+        Error::refused(
+            format!("could not draw a random salt for the key from this system: {e}"),
+            "run the command again",
+        )
+    };
+    rng.try_fill_bytes(&mut salt).map_err(unavailable)?;
+    let checkint = rng.try_next_u32().map_err(unavailable)?;
+    let kdf = Kdf::Bcrypt {
+        salt,
+        rounds: RADICLE_KEY_BCRYPT_ROUNDS,
+    };
+    Ok(key.encrypt_with(Cipher::Aes256Ctr, kdf, checkint, passphrase.as_bytes())?)
 }
 
 /// The public half of a seed, so a restore can prove it rebuilt the right identity before it
@@ -230,6 +257,13 @@ pub(crate) mod tests {
         let path = scratch_file(&scratch, "encrypted-key", &openssh);
         let key = SecretKey::read(&path).expect("key is readable");
         assert!(key.protection().is_encrypted());
+        // As `rad auth` writes it, so `rad` unlocks a rebuilt key as fast as before
+        assert_eq!(key.key.cipher(), Cipher::Aes256Ctr);
+        assert!(
+            matches!(key.key.kdf(), Kdf::Bcrypt { salt, rounds: 16 } if salt.len() == 16),
+            "{:?}",
+            key.key.kdf().algorithm()
+        );
         assert_eq!(*key.seed(Some(&passphrase)).expect("decrypts"), *seed);
 
         let wrong = Zeroizing::new("hunter2".to_string());

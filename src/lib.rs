@@ -6,11 +6,11 @@
 //! `ARCHIVE-FORMAT.md` is the format's specification.
 //!
 //! A `wasm32-unknown-unknown` build needs two things this crate leaves to its consumer. One is
-//! a backend for `getrandom` 0.2 and 0.4, which age and ssh-key draw salts and keys from. In a
-//! browser, the consumer depends on `getrandom` 0.2 with its `js` feature and 0.4 with its
-//! `wasm_js` feature. Elsewhere, it registers a custom source with each. The other is a clang
-//! that targets wasm32 and an `llvm-ar`, for zstd's C, named by `CC_wasm32_unknown_unknown`
-//! and `AR_wasm32_unknown_unknown` when the defaults cannot.
+//! a backend for `getrandom` 0.4, which age and ssh-key draw salts and keys from. In a
+//! browser, the consumer depends on `getrandom` 0.4 with its `wasm_js` feature. Elsewhere, it
+//! registers a custom source. The other is a clang that targets wasm32 and an `llvm-ar`, for
+//! zstd's C, named by `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown` when the
+//! defaults cannot.
 //!
 //! Items that exist only with the `cli` feature serve the `rad-backup` binary and carry no
 //! stability promise.

@@ -96,8 +96,7 @@ path = "lib.rs"
 
 [dependencies]
 radicle-backup = { path = "../..", default-features = false }
-getrandom = { version = "0.2", features = ["js"] }
-getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [workspace]
 EOF

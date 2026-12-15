@@ -36,7 +36,8 @@ pub fn file_path(home: &Home) -> PathBuf {
 
 /// Draws a new code from the operating system's random source.
 pub fn draw() -> Result<MoveCode> {
-    use ssh_key::rand_core::{OsRng, RngCore as _};
+    use ssh_key::getrandom::SysRng;
+    use ssh_key::rand_core::TryRng as _;
 
     let mut letters = Zeroizing::new([0u8; RANDOM_LETTERS]);
     // Twice what is needed, so one draw almost always suffices. A byte at or above the limit
@@ -44,7 +45,7 @@ pub fn draw() -> Result<MoveCode> {
     let mut pool = Zeroizing::new([0u8; RANDOM_LETTERS * 2]);
     let mut filled = 0;
     while filled < RANDOM_LETTERS {
-        OsRng.try_fill_bytes(&mut *pool).map_err(|e| {
+        SysRng.try_fill_bytes(&mut *pool).map_err(|e| {
             Error::refused(
                 format!("could not draw a random code from this system: {e}"),
                 "run the move again. If it fails again, move without --code",

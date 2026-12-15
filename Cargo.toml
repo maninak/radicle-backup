@@ -60,7 +60,7 @@ rusqlite = { version = "0.42.0", features = ["bundled", "backup"], optional = tr
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
-ssh-key = { version = "0.6.7", features = ["encryption", "ed25519", "getrandom"] }
+ssh-key = { version = "0.7.0", features = ["encryption", "ed25519", "getrandom"] }
 tar = "0.4.46"
 thiserror = "2.0.21"
 zeroize = "1.9.0"
@@ -103,13 +103,11 @@ serde_json = "1.0.151"
 # The hygiene test decodes a plaintext archive itself, so it checks the bytes on disk
 zstd = "0.14.3"
 
-# `ci/wasm.sh` builds the library for a browser, where getrandom needs its browser source:
-# `js` in 0.2, which ssh-key draws from, and `wasm_js` in 0.4, which age draws from. Listed
-# only so Cargo.lock holds those crates, because the wasm build may use no crate the
+# `ci/wasm.sh` builds the library for a browser, where getrandom needs its `wasm_js` source.
+# Listed only so Cargo.lock holds those crates, because the wasm build may use no crate the
 # dependency-age check has not seen.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-getrandom = { version = "0.2.17", features = ["js"] }
-getrandom-04 = { package = "getrandom", version = "0.4.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
 
 # docs.rs shows the library a `default-features = false` consumer gets, without the items that
 # exist only for the binary
