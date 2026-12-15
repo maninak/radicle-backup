@@ -71,9 +71,9 @@ jobs:
         if: matrix.cross
         run: cargo install cross --version 0.2.5 --locked
 
-      # Every release binary is built the way `just repro` builds one, so a rebuilder gets the
-      # announced bytes. Inside a cross container the source is already at a fixed path, so
-      # only the epoch travels.
+      # Every release binary has its paths remapped so a rebuilder gets the announced bytes. A
+      # host build does it as `just repro` does, and a cross build goes through
+      # `just build-cross`, the recipe `just repro-musl` checks.
       - name: Pin the build to the commit, not to this machine
         shell: bash
         run: |
@@ -92,7 +92,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
-            cross build --release --locked --target ${{ matrix.target }}
+            just build-cross ${{ matrix.target }}
           else
             cargo build --release --locked --target ${{ matrix.target }}
           fi
@@ -164,8 +164,9 @@ jobs:
       - name: Pin the build to the commit, not to this machine
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
 
+      # The recipe the tarballs use, so the packaged binary is the same file
       - name: Build
-        run: cross build --release --locked --target ${{ matrix.target }}
+        run: just build-cross ${{ matrix.target }}
 
       # cargo-deb reads these from packaging/generated. `just generated` builds a host binary
       # for the purpose, because the cross-built one cannot run here.

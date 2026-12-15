@@ -122,6 +122,62 @@ build-repro:
     export CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/build\x1f--remap-path-prefix=%s=/cargo\x1f--remap-path-prefix=%s/lib/rustlib/src/rust=/rustc/%s' "$PWD" "${CARGO_HOME:-$HOME/.cargo}" "$sysroot" "$hash")"
     cargo build --release --locked
 
+# Both builds run from one copy of the tracked tree, the second with its own CARGO_HOME. On a
+# toolchain without the target, as on a fresh CI runner, cross installs the target for the first
+# and adds rust-src for the second. Elsewhere both builds see the same toolchain, so the recipe
+# also fails if either binary names std's source under /rust or the checkout's path, a check
+# that works on any machine. Needs cross 0.2.5 and docker, as a release build does.
+
+# Build the x86_64 musl release binary through cross twice from one clean checkout path, the
+# second with its own cargo home, and prove the two are the same file. No CI job runs it yet.
+repro-musl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target=x86_64-unknown-linux-musl
+    # The copy has no history to take the epoch from
+    SOURCE_DATE_EPOCH="$(just epoch)"
+    export SOURCE_DATE_EPOCH
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    mkdir -p "$work/radicle-backup" "$work/cargo"
+    git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$work/radicle-backup"
+    leaks() {
+        if grep -qaF -e /rust/lib/rustlib/src -e "$work" "$1"; then
+            echo "$1 names std's source under /rust or the checkout's path" >&2
+            exit 1
+        fi
+    }
+    (cd "$work/radicle-backup" && just build-cross "$target")
+    cp "$work/radicle-backup/target/$target/release/rad-backup" "$work/first"
+    leaks "$work/first"
+    rm -rf "$work/radicle-backup/target"
+    (cd "$work/radicle-backup" && CARGO_HOME="$work/cargo" just build-cross "$target")
+    leaks "$work/radicle-backup/target/$target/release/rad-backup"
+    a=$(sha256sum "$work/first" | cut -d" " -f1)
+    b=$(sha256sum "$work/radicle-backup/target/$target/release/rad-backup" | cut -d" " -f1)
+    echo "first  $a"
+    echo "second $b"
+    [ "$a" = "$b" ] && echo "reproducible" || { echo "NOT reproducible" >&2; exit 1; }
+
+# cross 0.2.5 mounts this checkout at /project, target/ at /target, the cargo home at /cargo and
+# the host toolchain at /rust. A path dependency outside the workspace, a Cross.toml volume or a
+# run from outside the checkout makes it mount the checkout at its own path instead, which the
+# first remap covers for rustc. Cross.toml passes the variable on.
+
+# A release build for a cross target, as the release ships it
+build-cross target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export SOURCE_DATE_EPOCH="$(just epoch)"
+    # cross adds the toolchain's `rust-src` component on any run after the one that installed
+    # the target, and with it installed rustc names std's source by its real path under /rust,
+    # so the second remap puts back the /rustc/<hash> path a toolchain without it writes
+    hash="$(rustc -vV | sed -n 's/^commit-hash: //p')"
+    [ -n "$hash" ] || { echo "rustc -vV printed no commit-hash" >&2; exit 1; }
+    # CARGO_ENCODED_RUSTFLAGS, because the checkout's path may contain a space
+    export CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/build\x1f--remap-path-prefix=/rust/lib/rustlib/src/rust=/rustc/%s' "$PWD" "$hash")"
+    cross build --release --locked --target "{{target}}"
+
 build:
     cargo build --release
 
