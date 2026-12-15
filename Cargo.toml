@@ -57,7 +57,7 @@ jiff = "0.2.38"
 qrcode = { version = "0.14.1", optional = true }
 rpassword = { version = "7.5.4", optional = true }
 rusqlite = { version = "0.42.0", features = ["bundled", "backup"], optional = true }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
 ssh-key = { version = "0.6.7", features = ["encryption", "ed25519", "getrandom"] }
