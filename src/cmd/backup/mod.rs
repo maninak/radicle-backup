@@ -370,6 +370,19 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
     })
 }
 
+/// The first line of a dry run, with the article and the count agreeing with what they name.
+fn dry_run_headline(tier: Tier, repositories: usize) -> String {
+    let article = if tier == Tier::Identity { "an" } else { "a" };
+    let included = match repositories {
+        0 => "no repositories".to_string(),
+        n => term::count(n, "repository", "repositories"),
+    };
+    format!(
+        "{article} {} archive, including {included}, would hold:",
+        tier.as_str()
+    )
+}
+
 /// Prints what a run would include, and how much, without writing anything.
 ///
 /// The sizes are storage sizes, which over-estimate the compressed bundles. Over is the safe
@@ -419,11 +432,7 @@ fn dry_run(
         }));
     }
 
-    term.headline(&format!(
-        "a {} archive, including {} repositories, would hold:",
-        tier.as_str(),
-        selection.as_str()
-    ));
+    term.headline(&dry_run_headline(tier, selected.len()));
     term.blank();
 
     for (record, bytes) in &selected {
@@ -914,6 +923,22 @@ fn read_hostname() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_dry_run_headline_agrees_in_article_and_count() {
+        assert_eq!(
+            dry_run_headline(Tier::Identity, 0),
+            "an identity archive, including no repositories, would hold:"
+        );
+        assert_eq!(
+            dry_run_headline(Tier::State, 1),
+            "a state archive, including 1 repository, would hold:"
+        );
+        assert_eq!(
+            dry_run_headline(Tier::Full, 3),
+            "a full archive, including 3 repositories, would hold:"
+        );
+    }
+
     use super::*;
 
     /// Spelled out per variant, so a new variant answers this on purpose.
