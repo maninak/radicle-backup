@@ -296,7 +296,7 @@ sh restore.sh ~/.radicle                             # or just run it
 ## `doctor`
 
 ```
-recovery posture of /home/alice/.radicle
+recovery check of /home/alice/.radicle
 
 ✓ key passphrase: the key is encrypted with aes256-ctr (bcrypt)
 ✓ backup: alice-z6Mk<nid>-20260914T031700Z.tar.zst.age in /mnt/backups/radicle was taken today
@@ -308,14 +308,14 @@ recovery posture of /home/alice/.radicle
   --> if you lose your key, your backup brings it back. To add a second delegate: rad id update --repo <rid> --delegate <did>
 ✓ public repositories: every one is held by at least one other node
 ✓ key copies: the last thing rad-backup recorded on this machine was a backup, not a restore
-! unshared work: your latest changes to 1 repository have reached no other node: example-app
+! sync status: your latest changes to 1 repository have reached no other node: example-app
   --> announce them with `rad sync --announce <rid>`. Keep your backups until another node has them
 
-7 pass, 1 worth improving, 1 failing
+7 passed, 1 warning, 1 failed
   each ✗ is a way to lose your identity or your data. The line under it is the fix.
 ```
 
-The left of each line names what was looked at. The right says what was found. `✓` passed. `!` is worth improving. `✗` is a way to lose your identity or your data. `?` could not be checked. `·` was skipped because there is nothing to check yet, such as an archive before your first backup. A `-->` line says what to do about the line above it, usually as a command to run.
+The left of each line names what was looked at. The right says what was found. `✓` passed. `!` is a warning. `✗` is a way to lose your identity or your data. `?` could not be checked. `·` was skipped because there is nothing to check yet, such as an archive before your first backup. A `-->` line says what to do about the line above it, usually as a command to run.
 
 `key copies` is the only check about a machine that is not this one, and so it reports a possibility rather than a finding: this tool cannot see the other machine. `archive encryption` is the only one that opens anything, and only far enough to prove the `--identity` key on hand still unwraps the archive.
 

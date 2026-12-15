@@ -77,7 +77,7 @@ impl CheckId {
             Self::SoleDelegate => "sole delegate",
             Self::PublicRepositories => "public repositories",
             Self::KeyCopies => "key copies",
-            Self::UnsharedWork => "unshared work",
+            Self::UnsharedWork => "sync status",
         }
     }
 }
@@ -175,10 +175,7 @@ pub fn run(ctx: &Ctx, args: &Doctor) -> Result<std::process::ExitCode> {
         }))?;
     } else {
         let term = &ctx.term;
-        term.headline(&format!(
-            "recovery posture of {}",
-            ctx.home.path().display()
-        ));
+        term.headline(&format!("recovery check of {}", ctx.home.path().display()));
         term.blank();
         for check in &checks {
             let line = format!("{}: {}", check.topic, check.detail);
@@ -238,16 +235,23 @@ impl Tally {
 
     /// Names every non-empty bucket, so the line adds up to the number of checks.
     ///
-    /// A score such as "2 of 7 checks pass" counts a check that could not run as a failure.
+    /// A score such as "2 of 7 checks passed" counts a check that could not run as a failure.
     fn summary(&self) -> String {
         let total = self.passed + self.warned + self.failed + self.unknown + self.skipped;
         if self.passed == total {
-            return format!("all {total} checks pass");
+            return format!("all {total} checks passed");
         }
-        let mut parts = vec![format!("{} pass", self.passed)];
+        let mut parts = vec![format!("{} passed", self.passed)];
         for (count, bucket) in [
-            (self.warned, "worth improving"),
-            (self.failed, "failing"),
+            (
+                self.warned,
+                if self.warned == 1 {
+                    "warning"
+                } else {
+                    "warnings"
+                },
+            ),
+            (self.failed, "failed"),
             (self.unknown, "could not be checked"),
             (self.skipped, "skipped"),
         ] {
@@ -1252,7 +1256,7 @@ mod tests {
         assert!(tally(9, 0, 0, 0, 0).is_clean());
         assert!(tally(7, 2, 0, 0, 0).is_clean());
         assert!(!tally(8, 0, 1, 0, 0).is_clean());
-        // With no check answered, a green exit would report a posture nothing looked at
+        // With no check answered, a green exit would report a result nothing looked at
         assert!(!tally(0, 0, 0, 6, 3).is_clean());
         assert!(tally(6, 0, 0, 0, 3).is_clean());
     }
@@ -1371,16 +1375,16 @@ mod tests {
 
     #[test]
     fn the_summary_names_every_bucket_rather_than_folding_them_into_a_score() {
-        assert_eq!(tally(7, 0, 0, 0, 0).summary(), "all 7 checks pass");
+        assert_eq!(tally(7, 0, 0, 0, 0).summary(), "all 7 checks passed");
         assert_eq!(
             tally(2, 2, 1, 2, 2).summary(),
-            "2 pass, 2 worth improving, 1 failing, 2 could not be checked, 2 skipped"
+            "2 passed, 2 warnings, 1 failed, 2 could not be checked, 2 skipped"
         );
-        // "6 of 7 checks pass" reads as one failure, and a check nobody could run did not go
+        // "6 of 7 checks passed" reads as one failure, and a check nobody could run did not go
         // wrong
         assert_eq!(
             tally(6, 0, 0, 1, 0).summary(),
-            "6 pass, 1 could not be checked"
+            "6 passed, 1 could not be checked"
         );
     }
 
