@@ -1,5 +1,5 @@
-//! The move code grammar against `tests/fixtures/move-code-vectors.json`, which Grove copies with
-//! `src/move_code.rs` and runs against its copy, so both readers parse a typed code the same way.
+//! The move code grammar against `tests/fixtures/move-code-vectors.json`. Grove builds this crate's
+//! `move_code` into its wasm, so these vectors also pin how Grove parses a typed code.
 
 use std::path::Path;
 
