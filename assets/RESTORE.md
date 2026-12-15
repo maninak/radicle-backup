@@ -129,7 +129,7 @@ rad patch cache --repo <rid>
 
 Read this part. It is the one way a restore can cost you something.
 
-Your own refs in each repository are signed as a chain. If this archive is older than what the network has, and you commit or push on top of it, you sign a second, conflicting history for yourself. Other nodes see that as a fork of your identity, and it does not resolve itself.
+Your own refs in each repository are signed as a chain. If this archive is older than what the network has, and you commit or push on top of it, you sign a second, conflicting history for yourself. Other nodes see that as a diverged history for your identity, and it does not resolve itself.
 
 So, for every repository you restored and intend to write to:
 

@@ -185,7 +185,7 @@ pub struct SourceInfo {
     /// which `move` does. `None` in an archive older than this field.
     ///
     /// When false, the restored home may not be the only holder of the identity, and two
-    /// nodes signing under one peer id fork that peer's history.
+    /// nodes signing under one peer id make that peer's history diverge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retires_key: Option<bool>,
 }
@@ -255,7 +255,7 @@ pub struct RepoRecord {
     pub refs: usize,
     /// Signed refs per peer at the moment of the backup. Restore compares the archived
     /// identity's own entry with what other nodes announced, to tell whether building on the
-    /// restored copy would fork the identity.
+    /// restored copy would make the identity diverge.
     #[serde(default)]
     pub sigrefs: BTreeMap<String, String>,
     /// How many other nodes the routing table said announce this repository.
@@ -415,7 +415,7 @@ mod tests {
     }
 
     /// The check `restore` uses to skip the sigrefs comparison. Skipping it for a repository
-    /// somebody else holds forks the restored peer history, so each way a repository stays
+    /// somebody else holds makes the restored peer history diverge, so each way a repository stays
     /// reachable is asserted on its own.
     #[test]
     fn only_a_private_repository_delegated_to_us_alone_has_nobody_to_ask() {

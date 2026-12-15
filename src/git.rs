@@ -76,7 +76,7 @@ impl Git {
     /// Whether `ancestor` is reachable from `descendant`, or that git could not say.
     ///
     /// `git merge-base` exits 128 over an oid it cannot resolve or an object it cannot read.
-    /// Never fold that into "no", because a no here reports the user's own history as forked.
+    /// Never fold that into "no", because a no here reports the user's own history as diverged.
     pub fn is_ancestor(
         &self,
         git_dir: &Path,
@@ -589,7 +589,7 @@ pub(crate) mod tests {
     }
 
     /// `git merge-base --is-ancestor` exits 128 when it cannot resolve an oid. Read as "not an
-    /// ancestor", that exit reports the user's own peer history as forked.
+    /// ancestor", that exit reports the user's own peer history as diverged.
     #[test]
     fn an_oid_git_cannot_resolve_is_not_an_answer_about_ancestry() {
         let git = Git::new();

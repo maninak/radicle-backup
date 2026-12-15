@@ -23,7 +23,7 @@ Beyond copying files:
 
 - The default archive carries what the network will not hand back and skips what it will: a public repository is on other nodes, a private one is by default nowhere else at all. A default archive is usually KiBs to MiBs. Large private repositories make it bigger.
 - Already running borg or restic? `rad backup --stdout` writes the archive to their stdin.
-- `restore` compares every restored repository with the network before handing control back, because pushing on top of stale signed refs forks your own peer history.
+- `restore` compares every restored repository with the network before handing control back, because pushing on top of stale signed refs makes your own peer history diverge for good.
 - An archive is `tar` inside `zstd` inside optional `age`, with recovery instructions and a shell script inside it: `tar`, `zstd` and (when encrypted) `age` open it, and `git` and a POSIX shell put it back, without this tool.
 - `doctor` reports what would be lost right now and names the command that fixes each failing line.
 
@@ -248,7 +248,7 @@ Everything is unpacked into a staging directory first and every digest is checke
 
 A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites existing data and names what it replaces. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled. The comparison at the end needs a node, so `restore` starts one if needed and stops it again.
 
-### The fork hazard, and what this does about it
+### Diverged history, and what this does about it
 
 Radicle signs your work in each repository with your key. Say you restore a backup taken before your last push. The restored repository is now behind what other nodes already hold from you. If you commit and push on top of it, you sign a second, conflicting history under your own identity. Other nodes cannot merge the two.
 
@@ -264,7 +264,7 @@ So before it hands back control, `restore` fetches every restored repository and
   rad:z<rid>
 
 ✗ do not commit or push in these repositories yet
-  committing or pushing in them would fork your own history
+  committing or pushing in them would make your history diverge for good
   a fetch cannot fix this. It never updates your own work in a repository you already have
   to see what the network holds, clone each one into a new, empty RAD_HOME
 
@@ -279,7 +279,7 @@ For the same reason, `restore` never says a repository is up to date. To be sure
 
 `--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
 
-A repository the archive carried and this run could not put back is named and costs exit `3`, the same as a fork hazard: the rest of the restore stands, and the archive is untouched.
+A repository the archive carried and this run could not put back is named and costs exit `3`, the same as a diverged history: the rest of the restore stands, and the archive is untouched.
 
 ### Restoring without this tool
 
@@ -352,7 +352,7 @@ rad backup restore radicle-move.tar.zst.age      # on the new machine
 
 `move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine, renaming it to `keys/radicle.retired` and leaving a note beside it saying why. It is not deleted: a move that goes wrong halfway needs a way back.
 
-The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity fork. `--keep-source` skips the retirement and warns you, in those words.
+The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity diverge. `--keep-source` skips the retirement and warns you, in those words.
 
 Without `--code`, `move` encrypts the archive at a passphrase work factor of 18 on every machine, so Grove on a phone can open it.
 

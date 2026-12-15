@@ -231,7 +231,7 @@ fn commit(
         ctx.term
             .warn("--keep-source: this machine still has a usable key for your identity");
         ctx.term
-            .detail("never run a node on both machines, or your identity will fork");
+            .detail("never run a node on both machines, or your history will diverge for good");
     } else {
         confirm_retire(ctx, archive, code.is_some())?;
     }
@@ -442,7 +442,7 @@ fn confirm_retire(ctx: &Ctx, archive: &Path, is_encrypted_with_a_code: bool) -> 
 /// Renames the key so this node cannot start with it, and leaves a note saying why.
 ///
 /// Two nodes running one key sign conflicting histories for the same peer, and the network
-/// sees a fork that nothing resolves.
+/// sees a divergence that nothing resolves.
 fn retire(ctx: &Ctx, archive: &Path) -> Result<()> {
     let from = ctx.home.secret_key();
     let to = retired_path(&ctx.home.keys_dir());
@@ -527,7 +527,7 @@ fn retirement_note(already: Option<&str>, retired_as: &str, when: &str, archive:
          The key that used to be at keys/radicle is now beside this note as {retired_as}.\n\
          It still works, which is exactly the problem: if you put it back and start a node\n\
          here while the other machine is also running one, both will sign refs under the same\n\
-         peer id and the network will see your identity fork.\n\
+         peer id and the network will see your identity diverge.\n\
          \n\
          Put it back only if the move failed and the other machine never started its node.\n\
          \n\

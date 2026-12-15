@@ -56,7 +56,7 @@ pub enum Purpose {
     /// A move under `--keep-source`, where this machine keeps its key.
     ///
     /// The archive records that, so the restored home warns about the copy left behind.
-    /// Recorded as a plain `Move`, it would announce a forked identity as safe.
+    /// Recorded as a plain `Move`, it would announce a diverged identity as safe.
     MoveKeepingSource,
 }
 

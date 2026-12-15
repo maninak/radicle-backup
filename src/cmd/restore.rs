@@ -42,10 +42,10 @@ pub enum Standing {
     /// The archive holds work the only reporting node lacked, on a row older than the backup.
     ///
     /// The node has had since the backup to pass this copy, and a row that agrees is never
-    /// rewritten. The report withholds `rad sync --announce`, which could publish the fork.
+    /// rewritten. The report withholds `rad sync --announce`, which could publish the divergence.
     ArchiveIsAheadOfAStaleRecord,
     /// Another node holds signed refs under this identity that the restored copy does not
-    /// have. Writing here signs a second history for one peer id, which is the fork.
+    /// have. Writing here signs a second history for one peer id, which is the divergence.
     PeerHoldsOther,
     /// No node can hold signed refs of this identity for the repository. It is announced to
     /// nobody, delegated to this identity alone, and allowed to nobody.
@@ -1045,7 +1045,7 @@ enum NetworkCheck {
 /// Compares each restored repository with what other nodes hold of its signed refs.
 ///
 /// Signed refs are a chain. Writing on top of an archived copy that is behind the network
-/// signs a second history for the user's own namespace, a fork that never resolves. The fetch
+/// signs a second history for the user's own namespace, a divergence that never resolves. The fetch
 /// only makes the node's record current, and `classify` reads the verdict from that record.
 fn reconcile(ctx: &Ctx, manifest: &Manifest, restored: &[RepoRecord]) -> Result<Reconciled> {
     if restored.is_empty() {
@@ -1070,7 +1070,7 @@ fn reconcile(ctx: &Ctx, manifest: &Manifest, restored: &[RepoRecord]) -> Result<
     // The baseline is the home's record before the node started below writes to it, never
     // staging's, because `node.db` rides in an archive only under `--with-node-db`. An empty
     // baseline reads stale rows as fresh, and the report asks for an announce that could
-    // publish a fork. A fresh node replays a day of gossip, an old one months
+    // publish a divergence. A fresh node replays a day of gossip, an old one months
     // (`INITIAL_SUBSCRIBE_BACKLOG_DELTA`). Revisit if heartwood makes either window unbounded.
     let baseline = match crate::db::read_synced_heads(&ctx.home.node_db(), node_id) {
         Ok(baseline) => Some(baseline),
@@ -1084,7 +1084,7 @@ fn reconcile(ctx: &Ctx, manifest: &Manifest, restored: &[RepoRecord]) -> Result<
     };
     // Restore refuses to begin under a running node and the comparison needs one, so the node
     // is started here and stopped afterwards. It starts only when known to be down, because a
-    // second node on one key is the fork this comparison exists to prevent.
+    // second node on one key is the divergence this comparison exists to prevent.
     let started_here = if !ctx.home.probe_node_state().is_stopped() {
         false
     } else {
@@ -1185,7 +1185,7 @@ enum Origin {
 /// `held` comes from the node's record of announcements, never from local storage. A fetch
 /// over a repository already in storage ignores the local peer's own key, so local refs stay
 /// as the archive wrote them however far the network has moved. Writing on top of a copy
-/// another node has moved past forks the user's peer history, with no undo.
+/// another node has moved past makes the user's peer history diverge, with no undo.
 ///
 /// `is_ancestor` is a closure so tests need no repository on disk.
 fn classify<F>(held: &Evidence, mut is_ancestor: F) -> Result<Comparison>
@@ -1199,7 +1199,7 @@ where
     for (origin, head) in held.rows() {
         standing = standing.worse_of(if !git::names_an_oid(head) {
             // `merge-base` takes no `--`, so a row shaped like a flag would be read as one. A
-            // malformed row is an unreadable database, not evidence of a fork.
+            // malformed row is an unreadable database, not evidence of a divergence.
             Standing::CouldNotAsk
         } else {
             match is_ancestor(head)? {
@@ -1218,7 +1218,7 @@ where
                 // `resolve_git_failure` maps a head proven absent to this answer.
                 Answer::No => Standing::PeerHoldsOther,
                 // `git` could not run or open the repository, which says nothing about any
-                // peer and must not cost exit 3 and a fork warning
+                // peer and must not cost exit 3 and a divergence warning
                 Answer::CouldNotAsk { .. } => Standing::CouldNotAsk,
             }
         });
@@ -1234,7 +1234,7 @@ where
 ///
 /// A row that agrees with the archive is left out, because heartwood rewrites a row only when
 /// a peer announces a different head, so an agreeing row may be the archive's own. Only the
-/// fork reading, which cannot decay, may be taken from a row that predates this run.
+/// divergence reading, which cannot decay, may be taken from a row that predates this run.
 #[derive(Default)]
 struct Evidence {
     announced_since_restore: BTreeSet<String>,
@@ -1260,7 +1260,7 @@ enum Before<'a> {
     /// These heads and no others, read from the home before the node was started.
     Held(Option<&'a BTreeSet<String>>),
     /// Not known, so every row reads as already there. That reading claims less, withholding
-    /// "push this first" and keeping the fork verdict.
+    /// "push this first" and keeping the divergence verdict.
     Unknown,
 }
 
@@ -1375,12 +1375,12 @@ fn read_what_others_hold(
 
 /// Reads a `git` failure as either the peer's head being absent or this disk being unreadable.
 ///
-/// `merge-base` exits 128 both for a peer head missing here, which is the fork hazard, and for
+/// `merge-base` exits 128 both for a peer head missing here, which is the divergence hazard, and for
 /// a broken repository. The archived head is the control, so a store that cannot produce it
 /// either is read as broken. `merge-base --is-ancestor A A` is no control, because it answers
 /// on equality without opening an object.
 ///
-/// A fetch that wrote a second pack holding only the peer's head still reads as the fork.
+/// A fetch that wrote a second pack holding only the peer's head still reads as the divergence.
 /// Revisit if `git` grows a cheap way to tell a failed lookup from an empty one.
 fn resolve_git_failure(
     git: &Git,
@@ -1428,7 +1428,7 @@ fn nothing_compared(restored: &[RepoRecord], wanted: NetworkCheck) -> Reconciled
 /// The standing for a repository the archive holds no signed refs of this identity for.
 ///
 /// Any row says a node holds signed refs under this key that this copy lacks, which is the
-/// fork hazard whatever the heads. A repository first written after the backup has this shape.
+/// divergence hazard whatever the heads. A repository first written after the backup has this shape.
 fn without_a_head_of_ours(recorded: Option<&BTreeSet<String>>) -> Standing {
     match recorded {
         Some(heads) if !heads.is_empty() => Standing::PeerHoldsOther,
@@ -1697,7 +1697,7 @@ struct Verdict<'a> {
     /// Work no node had when the archive was taken, with no node reporting since. Reported
     /// without `rad sync --announce`.
     ahead_of_a_stale_record: Vec<&'a str>,
-    /// Whether every comparison ran, none found a fork, and at least one repository's record
+    /// Whether every comparison ran, none found a divergence, and at least one repository's record
     /// was read.
     nothing_was_reported_otherwise: bool,
 }
@@ -1718,7 +1718,7 @@ impl<'a> Verdict<'a> {
         let ahead_of_a_stale_record = of_standing(Standing::ArchiveIsAheadOfAStaleRecord);
         // Taken from the second answer, because a repository one node is behind on and another
         // said nothing about reports as the unknown, and its unique work would go unnamed.
-        // Repositories at risk are left out, because `rad sync --announce` publishes the fork.
+        // Repositories at risk are left out, because `rad sync --announce` publish the divergence.
         let ahead = reconciled
             .ahead_of_someone
             .iter()
@@ -1796,7 +1796,7 @@ fn report(
         ));
         // Counted from the installed database, because the manifest's summary rides in every
         // tier and `policies.db` only above `identity`. Reported, never propagated, because
-        // the fork warning, the dropped list and the exit code come after this line.
+        // the divergence warning, the dropped list and the exit code come after this line.
         match crate::db::read_policies(&ctx.home.policies_db()) {
             Ok(installed) => term.hint(&format!(
                 "{}, {} seeded and {} followed policies",
@@ -1843,7 +1843,7 @@ fn report(
         }
         if !ahead_of_a_stale_record.is_empty() {
             // The fact without the instruction. That row may be as stale as the archive, and
-            // `rad sync --announce` on a copy the network has passed publishes the fork. The
+            // `rad sync --announce` on a copy the network has passed publish the divergence. The
             // backup's date is printed, because it bounds how stale the row can be.
             let taken = manifest
                 .created
@@ -1896,7 +1896,7 @@ fn report(
             }
             term.blank();
             term.fail("do not commit or push in these repositories yet");
-            term.detail("committing or pushing in them would fork your own history");
+            term.detail("committing or pushing in them would make your history diverge for good");
             term.detail(
                 "a fetch cannot fix this. It never updates your own work in a repository you \
                  already have",
@@ -1905,7 +1905,7 @@ fn report(
         }
         term.blank();
         // The archive knows only that a node ran when it was taken, so the warning is
-        // conditional. Two nodes on one key fork its history, so the stop comes first.
+        // conditional. Two nodes on one key make its history diverge, so the stop comes first.
         match manifest.node.was_running {
             true => term.warn(
                 "if the machine this archive came from still runs its node, stop it before you \
@@ -2040,7 +2040,7 @@ mod tests {
         assert!(skipped.is_empty() && failed.is_empty());
     }
 
-    /// The identity being restored, which is the one whose signed refs a fork would be under.
+    /// The identity being restored, which is the one whose signed refs a divergence would be under.
     const OWN_NODE: &str = "z6MkAAA";
 
     /// Forty hexadecimal characters, so the value passes the oid check and reaches `git`.
@@ -2094,7 +2094,7 @@ mod tests {
     }
 
     /// A killed `git`, an unreadable repository and an unresolvable archived oid all arrive as
-    /// `CouldNotAsk`, and none of them is evidence that a peer forked the identity.
+    /// `CouldNotAsk`, and none of them is evidence that the identity diverged.
     #[test]
     fn a_git_that_could_not_answer_at_all_is_an_unknown_and_not_a_fork() {
         let calls = std::cell::Cell::new(0);
@@ -2135,7 +2135,7 @@ mod tests {
     }
 
     /// A node behind and a node holding other refs are facts about different nodes. The
-    /// standing carries the fork, and `someone_is_behind` keeps the work whose only other copy
+    /// standing carries the divergence, and `someone_is_behind` keeps the work whose only other copy
     /// is the archive, which fetching later never recovers.
     #[test]
     fn work_a_node_is_behind_on_is_still_a_fact_beside_a_node_holding_other_refs() {
@@ -2218,7 +2218,7 @@ mod tests {
     }
 
     /// `merge-base` takes no `--`, so a row shaped like a flag must never reach it. An
-    /// unreadable database is no evidence of a fork either.
+    /// unreadable database is no evidence of a divergence either.
     #[test]
     fn a_recorded_head_that_is_not_an_oid_is_an_unknown_and_never_reaches_git() {
         let calls = std::cell::Cell::new(0);
@@ -2233,7 +2233,7 @@ mod tests {
 
     /// A node recorded as behind on the backup's day has had every day since to pass this
     /// copy, and heartwood writes nothing while a peer agrees. `rad sync --announce` beside it
-    /// could publish the fork.
+    /// could publish the divergence.
     #[test]
     fn a_node_the_archive_recorded_as_behind_is_never_a_reason_to_push() {
         let calls = std::cell::Cell::new(0);
@@ -2245,7 +2245,7 @@ mod tests {
     }
 
     /// A node that once held refs signed under this key that this copy lacks still holds them,
-    /// so the fork hazard is taken from a row of any age.
+    /// so the divergence hazard is taken from a row of any age.
     #[test]
     fn a_node_the_archive_recorded_holding_other_refs_is_still_the_fork_hazard() {
         let calls = std::cell::Cell::new(0);
@@ -2388,7 +2388,7 @@ mod tests {
     }
 
     /// The probe reads only failures. Over an answer `git` gave, it would turn "that node is
-    /// behind us" into the fork verdict, since the head below is not on this disk.
+    /// behind us" into the divergence verdict, since the head below is not on this disk.
     #[test]
     fn an_answer_git_gave_is_never_second_guessed() {
         let git = Git::new();
@@ -2449,7 +2449,7 @@ mod tests {
     }
 
     /// A repository first written after the backup has no signed refs of this identity in the
-    /// archive and may have them on a seed, so any row for it is the fork hazard.
+    /// archive and may have them on a seed, so any row for it is the divergence hazard.
     #[test]
     fn a_node_holding_refs_for_a_repository_the_archive_signed_nothing_in_is_the_fork_hazard() {
         let recorded = BTreeSet::from([oid('b')]);
@@ -2641,7 +2641,7 @@ mod tests {
     }
 
     /// The two lists give opposite instructions. A repository at risk handed `rad sync
-    /// --announce` would publish the fork before the reader reached the warning.
+    /// --announce` would publish the divergence before the reader reached the warning.
     #[test]
     fn a_repository_at_risk_is_never_also_one_to_push_first() {
         let found = reconciled(&[("rad:zAAA", Standing::PeerHoldsOther)], &["rad:zAAA"]);

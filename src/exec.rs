@@ -171,7 +171,7 @@ impl Tool {
     /// [`Answer::CouldNotAsk`].
     ///
     /// `git merge-base --is-ancestor` exits 128 when it cannot resolve an oid or open the
-    /// repository. Read as `No`, that exit would make a restore report a fork of the user's
+    /// repository. Read as `No`, that exit would make a restore report a divergence of the user's
     /// own peer history.
     pub fn answers<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Answer> {
         let finished = self.raw(args)?;

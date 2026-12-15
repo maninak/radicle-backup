@@ -32,7 +32,7 @@ pub enum NodeState {
     /// The socket answered neither way. It exists and cannot be connected to, or the error was
     /// something other than "nothing is listening".
     ///
-    /// Never fold this into `Stopped`. Two writers in one home fork the identity, so a
+    /// Never fold this into `Stopped`. Two writers in one home make the identity diverge, so a
     /// permission error read as stopped lets a restore overwrite a live node's storage.
     Unknown {
         socket: PathBuf,

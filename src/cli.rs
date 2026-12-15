@@ -409,8 +409,8 @@ pub struct Restore {
     /// Skip comparing the restored repositories with the network.
     ///
     /// Other nodes may hold newer work of yours than the archive. Writing to a restored
-    /// repository then forks your history. Before you write, clone each repository into a new,
-    /// empty RAD_HOME to check what the network holds.
+    /// repository then makes your history diverge for good. Before you write, clone each
+    /// repository into a new, empty RAD_HOME to check what the network holds.
     ///
     /// Without this flag, a restore that could not do the comparison exits 3.
     #[arg(long)]
@@ -476,7 +476,7 @@ pub struct Migrate {
     /// Keep the key usable on this machine.
     ///
     /// By default the move renames the key on this machine, so no node here can start with
-    /// it. Two nodes running with the same key fork your identity. Only use this flag if you
+    /// it. Two nodes running with the same key make your identity diverge. Only use this flag if you
     /// will never run both.
     #[arg(long)]
     pub keep_source: bool,

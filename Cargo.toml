@@ -128,8 +128,8 @@ extended-description = """\
 rad-backup writes one encrypted archive holding a Radicle identity, the node state around it \
 (seeding and following policies, aliases, inbox state) and any repository the network does \
 not already have a copy of. It restores the lot on this machine or another one, comparing \
-every restored repository with the network first so that a stale archive cannot fork your \
-own peer history.
+every restored repository with the network first so that a stale archive cannot make your \
+own peer history diverge.
 
 Installed on PATH as rad-backup, it is also reachable as `rad backup`.
 

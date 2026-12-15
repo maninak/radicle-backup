@@ -284,7 +284,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 }
 
 /// Refuses while `keys/radicle` holds the key the move retired. Then the move did not finish,
-/// or it was undone, and an import of its archive elsewhere would fork the identity.
+/// or it was undone, and an import of its archive elsewhere would make the identity diverge.
 ///
 /// The node id comes from the public half an OpenSSH private key file carries in clear, so no
 /// passphrase is asked. `keys/radicle.pub` plays no part, because a finished move leaves it in
@@ -314,7 +314,9 @@ fn refuse_while_the_moved_key_is_back(ctx: &Ctx, kept: &Kept) -> Result<()> {
                      was undone",
                     key.display()
                 ),
-                format!("run the move again. Importing that archive elsewhere would fork {alias}"),
+                format!(
+                    "run the move again. Importing that archive elsewhere would make {alias} diverge"
+                ),
             ))
         }
         Err(e) => Err(Error::refused(

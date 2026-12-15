@@ -214,6 +214,6 @@ fi
 say
 say "before writing to any restored repository, fetch what the network has:"
 say "    $home_word rad sync <rid> --fetch"
-say "writing on top of refs the network has already moved past forks your own history."
+say "writing on top of refs the network has already moved past makes your own history diverge for good."
 say
 say "and never run two nodes with this key at once."
