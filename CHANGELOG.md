@@ -4,14 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-### Fixed
-
-- On Linux, `rad backup` now keeps the memory it uses to protect the passphrase to about half the free memory, 64 MiB at least, so a backup no longer crashes on a machine with little memory. Under a cgroup memory limit, such as a container's or a systemd service's `MemoryMax`, free memory is what the limit leaves. It says so when free memory makes the protection lighter than the machine's speed allows.
-- On Linux, a `restore`, `verify` or `show` of a passphrase archive that needs more memory than is free, or than a memory limit leaves, now warns that it may be slow or fail, instead of only crashing.
-
 ### Changed
 
-- On every system, `rad backup` now writes passphrase archives that need at most 1 GiB to open, so a browser can open them. A machine fast enough to have used more now writes a lighter one.
+- On every system, `rad backup` now writes passphrase archives whose passphrase needs at most 1 GiB of memory to check, so Grove can open them in a browser on a computer. A machine fast enough to have used more now writes an archive whose passphrase is somewhat easier to guess, so choose a long one. Archives written before this release still restore as before. To open one in a browser, take a new backup.
+- `doctor` now says how much memory checking the newest passphrase archive's passphrase takes. Under 256 MiB it reports a `?` and says what to do, because a backup that runs on a timer has nobody to read its warning.
+
+### Fixed
+
+- On Linux, `rad backup` no longer runs out of memory while it protects the passphrase on a machine with little free memory. It uses about half the free memory for that, and never lowers it below 64 MiB for lack of memory. Inside a container or a systemd service with a memory limit such as `MemoryMax`, it counts only the memory left under that limit. When it uses less than the machine's speed allows, it says so, and says to close something and run again for the full amount. A backup used to crash on such a machine.
+- On Linux, `restore`, `verify` and `show` of a passphrase archive that needs more memory to check the passphrase than is free, or than a memory limit leaves, now warn that it may be slow or fail. They say to open the archive on a machine with more free memory if it does. They used to crash with no message.
 
 ## [0.6.0] - 2026-12-15
 
