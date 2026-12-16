@@ -655,32 +655,7 @@ fn check_archive_encryption(
         let mut file =
             std::fs::File::open(&archive.path).map_err(|e| Error::io(&archive.path, e))?;
         return Ok(match crate::crypt::scrypt_work(&mut file) {
-            // A passphrase drawn for a move is long, so its archive needs no stretching
-            Ok(Some(work)) if is_light(work) => Check::new(
-                ID,
-                Verdict::Unknown,
-                format!(
-                    "{name} opens only with the passphrase it was encrypted with, but checking \
-                     that passphrase takes only {} MiB of memory, so it is easier to guess",
-                    crate::crypt::scrypt_memory(work.required) >> 20
-                ),
-            )
-            .with_remedy(
-                "free some memory and run `rad backup` again, and choose a long \
-                 passphrase",
-            ),
-            Ok(work) => Check::new(
-                ID,
-                Verdict::Pass,
-                match work {
-                    Some(work) => format!(
-                        "{name} opens only with the passphrase it was encrypted with, and \
-                         checking it takes {} MiB of memory",
-                        crate::crypt::scrypt_memory(work.required) >> 20
-                    ),
-                    None => format!("{name} opens only with the passphrase it was encrypted with"),
-                },
-            ),
+            Ok(work) => passphrase_archive_check(&name, work),
             Err(Error::PathlessIo(e)) => return Err(Error::io(&archive.path, e)),
             Err(e) => Check::new(
                 ID,
@@ -726,12 +701,53 @@ fn check_archive_encryption(
     )
 }
 
-/// Whether a passphrase archive's scrypt memory is below what `rad backup` writes at least
-/// when memory allows, 256 MiB, and its passphrase is not a drawn move code.
+/// The verdict on a passphrase archive whose header is readable, from the work it asks for.
+fn passphrase_archive_check(name: &str, work: Option<crate::crypt::Work>) -> Check {
+    const ID: CheckId = CheckId::ArchiveEncryption;
+    let Some(work) = work else {
+        return Check::new(
+            ID,
+            Verdict::Pass,
+            format!("{name} opens only with the passphrase it was encrypted with"),
+        );
+    };
+    let mib = crate::crypt::scrypt_memory(work.required) >> 20;
+    if is_light(work) {
+        return Check::new(
+            ID,
+            Verdict::Warn,
+            format!(
+                "{name} opens only with the passphrase it was encrypted with, but checking \
+                 that passphrase takes only {mib} MiB of memory, so it is easier to guess"
+            ),
+        )
+        .with_remedy(
+            "free some memory or raise the process's memory limit, run `rad backup` again, \
+             and choose a long passphrase",
+        );
+    }
+    Check::new(
+        ID,
+        Verdict::Pass,
+        format!(
+            "{name} opens only with the passphrase it was encrypted with, and checking it takes \
+             {mib} MiB of memory"
+        ),
+    )
+}
+
+/// Whether a passphrase archive's scrypt memory is below 256 MiB and more than a step under
+/// what this machine's own timing would write, so something other than its speed lowered it
+/// and running again can help. A drawn move code is long, so its archive needs no stretching.
+/// The probe's timing can read one step high, which the extra step forgives.
 fn is_light(work: crate::crypt::Work) -> bool {
     work.required != crate::move_code::MOVE_CODE_WORK_FACTOR
         && crate::crypt::scrypt_memory(work.required) < LIGHT_BELOW
+        && work.required.saturating_add(1) < work.target.min(MAX_UNPINNED_WORK_FACTOR)
 }
+
+/// The highest work factor `rad backup` writes without a pin.
+const MAX_UNPINNED_WORK_FACTOR: u8 = 20;
 
 /// The scrypt memory below which an archive's passphrase counts as lightly stretched, 256 MiB.
 const LIGHT_BELOW: u64 = 256 << 20;
@@ -1616,19 +1632,25 @@ mod tests {
     }
 
     #[test]
-    fn a_passphrase_archive_stretched_lightly_is_unknown_with_a_way_out() {
+    fn only_an_archive_lighter_than_this_machine_would_write_is_light() {
+        let work = |required, target| crate::crypt::Work { required, target };
+        // Memory pushed a machine that times at 18 down to 16 or 17 steps
+        assert!(is_light(work(16, 18)));
+        // A slow machine's own timing, one step of probe noise, and a full 256 MiB
+        assert!(!is_light(work(16, 16)));
+        assert!(!is_light(work(17, 18)));
+        assert!(!is_light(work(18, 20)));
+        // A move code is exempt
+        assert!(!is_light(work(8, 18)));
+    }
+
+    #[test]
+    fn a_passphrase_archive_reports_its_memory_and_a_light_one_warns_with_a_way_out() {
         let scratch = TestScratch::create("doctor-light-scrypt");
         let dir = scratch.path_of("backups");
         let encrypted = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
             "open sesame".to_string(),
         ));
-        let light = archive_at_factor(&dir, "light.tar.zst.age", &encrypted, 16);
-        let check = check_archive_encryption(&Default::default(), Some(&light), None)
-            .expect("the header is readable");
-        assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
-        assert!(check.detail.contains("64 MiB"), "{}", check.detail);
-        assert!(check.remedy.is_some(), "a warning with no way out is a nag");
-
         // A move code is drawn, so its archive is judged by the code and not the stretching
         let drawn = archive_at_factor(&dir, "drawn.tar.zst.age", &encrypted, 8);
         let check = check_archive_encryption(&Default::default(), Some(&drawn), None)
@@ -1640,6 +1662,17 @@ mod tests {
             .expect("the header is readable");
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
         assert!(check.detail.contains("256 MiB"), "{}", check.detail);
+
+        let light = passphrase_archive_check(
+            "light.tar.zst.age",
+            Some(crate::crypt::Work {
+                required: 16,
+                target: 18,
+            }),
+        );
+        assert_eq!(light.verdict, Verdict::Warn, "{}", light.detail);
+        assert!(light.detail.contains("64 MiB"), "{}", light.detail);
+        assert!(light.remedy.is_some(), "a warning with no way out is a nag");
     }
 
     #[test]

@@ -281,8 +281,9 @@ fn fitted_work_factor() -> Result<u8> {
         let full = scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20;
         eprintln!(
             "! {free}, so the passphrase is stretched with {used} MiB of memory instead of \
-             {full} MiB, which makes it easier to guess. Close something and run again for the \
-             full {full} MiB"
+             {full} MiB, which makes it easier to guess. {} and run again for the full \
+             {full} MiB",
+            free.way_to_more()
         );
     }
     Ok(work_factor)
@@ -309,6 +310,18 @@ struct FreeMemory {
 enum MemoryBound {
     Machine,
     Limit,
+}
+
+#[cfg(feature = "cli")]
+impl FreeMemory {
+    /// What frees the memory this figure is bound by, because closing programs does not lift a
+    /// limit on the service they run beside.
+    fn way_to_more(self) -> &'static str {
+        match self.bound {
+            MemoryBound::Machine => "Close something",
+            MemoryBound::Limit => "Raise the memory limit",
+        }
+    }
 }
 
 #[cfg(feature = "cli")]
@@ -676,9 +689,10 @@ pub fn decrypting_reader<'a, R: Read + Seek + 'a>(
             {
                 eprintln!(
                     "! checking the passphrase needs {} MiB and {free} without swap, so it may \
-                     take minutes or fail. If it does, open the archive on a machine with more \
-                     free memory",
-                    scrypt_memory(required) >> 20
+                     take minutes or fail. If it does, {} or open the archive on a machine with \
+                     more free memory",
+                    scrypt_memory(required) >> 20,
+                    free.way_to_more().to_lowercase()
                 );
             }
             identity.set_max_work_factor(required);
@@ -1964,8 +1978,8 @@ mod tests {
     #[test]
     fn the_cgroup_walk_takes_the_tightest_limit_from_its_own_level_up_to_the_root() {
         const MIB: u64 = 1 << 20;
-        let root = std::env::temp_dir().join(format!("rad-backup-cgroups-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let scratch = crate::key::tests::TestScratch::create("crypt-cgroup-walk");
+        let root = scratch.path_of("cgroups");
         // One level's limit files, with nothing in use but `current` and no file cache
         let level = |path: &str, max: &str, current: u64| {
             let dir = root.join(path);
@@ -1997,8 +2011,6 @@ mod tests {
         assert_eq!(read_cgroup_v2_room(&root, own), Ok(Some(20 * MIB)));
         // A cgroup the tree does not hold is an error, never a guess of no limit
         assert!(read_cgroup_v2_room(&root, Path::new("gone/away")).is_err());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(feature = "cli")]
