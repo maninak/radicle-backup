@@ -6,19 +6,13 @@ Patches are welcome either way: `rad patch` against that clone, or a GitHub pull
 
 **Issues live on Radicle only.** `rad issue open` in a clone of this repository; GitHub issues are turned off, because a bug report about Radicle tooling should not be the one thing about this project that only one company can serve. If Radicle is not an option for you, the `#support` channel on the [Radicle Zulip](https://radicle.zulipchat.com) reaches the same person.
 
+## Security
+
+Do not open a public issue or pull request for a vulnerability. `SECURITY.md` says where to send it.
+
 ## Before you start
 
 Open an issue for anything that changes behaviour, adds a flag or touches the archive format. Small fixes need no ceremony.
-
-## Checks
-
-```sh
-just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
-```
-
-CI runs those ten on Linux, the shell checks among them out of `ci/` so that the recipe and the workflow cannot drift apart, and the formatting, clippy and test steps also on macOS and Windows, plus an MSRV check, a two-pass reproducibility check, `nix build --rebuild`, a NixOS VM test of the module, a Debian package built and linted, and the advisory, action-pin and dependency-age checks. Builds of the cross-compiled release targets run on every push to master and on a tag, not on a pull request. A pull request is ready when CI is green and the change carries a test that would have failed without it.
-
-**Every bug fix gets a test that would have caught the bug.** Prove it is not vacuous: flip what it asserts, watch it go red, put it back.
 
 ## Code
 
@@ -57,6 +51,16 @@ feat: read the archive passphrase from RAD_BACKUP_PASSPHRASE_FILE
 docs: say what the state tier carries and why
 ```
 
+## Checks
+
+```sh
+just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
+```
+
+CI runs those ten on Linux, the shell checks among them out of `ci/` so that the recipe and the workflow cannot drift apart, and the formatting, clippy and test steps also on macOS and Windows, plus an MSRV check, a two-pass reproducibility check, `nix build --rebuild`, a NixOS VM test of the module, a Debian package built and linted, and the advisory, action-pin and dependency-age checks. Builds of the cross-compiled release targets run on every push to master and on a tag, not on a pull request. A pull request is ready when CI is green and the change carries a test that would have failed without it.
+
+**Every bug fix gets a test that would have caught the bug.** Prove it is not vacuous: flip what it asserts, watch it go red, put it back.
+
 ## The archive format
 
 `ARCHIVE-FORMAT.md` is a specification other programs may implement. Changing it needs a version bump, a compatibility note, and a reason that survives the two guarantees the project does not trade away: an archive is readable without this tool, and an archive does not depend on a `rad` version.
@@ -66,7 +70,3 @@ docs: say what the state tier carries and why
 Maintainer only. `just release <version>` bumps `Cargo.toml` and `Cargo.lock`, renames `CHANGELOG.md`'s `## [Unreleased]` heading to the version and its date, stamps the version into `ARCHIVE-FORMAT.md`'s sample manifest and into its version-history row when that row is still marked `unreleased`, which it is only on a release that changes the format, runs `just check`, then commits and tags `v<version>`, all locally. Pushing the tag is the publish: `.github/workflows/release.yml` builds every artifact, signs the checksums, refreshes the apt repository and pushes the crate.
 
 A released changelog carries no empty `## [Unreleased]` heading. The first change committed after a release opens one, in the same commit that adds the first entry under it.
-
-## Security
-
-Do not open a public issue or pull request for a vulnerability. `SECURITY.md` says where to send it.
