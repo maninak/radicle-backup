@@ -198,7 +198,7 @@ const MIN_FITTED_WORK_FACTOR: u8 = 16;
 const FALLBACK_WORK_FACTOR: u8 = 18;
 
 /// The bytes scrypt allocates at a work factor, `128 * r * 2^work_factor` with age's r of 8.
-fn scrypt_memory(work_factor: u8) -> u64 {
+pub(crate) fn scrypt_memory(work_factor: u8) -> u64 {
     1024u64 << work_factor
 }
 

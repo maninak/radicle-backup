@@ -655,10 +655,31 @@ fn check_archive_encryption(
         let mut file =
             std::fs::File::open(&archive.path).map_err(|e| Error::io(&archive.path, e))?;
         return Ok(match crate::crypt::scrypt_work(&mut file) {
-            Ok(_) => Check::new(
+            // A passphrase drawn for a move is long, so its archive needs no stretching
+            Ok(Some(work)) if is_light(work) => Check::new(
+                ID,
+                Verdict::Unknown,
+                format!(
+                    "{name} opens only with the passphrase it was encrypted with, but checking \
+                     that passphrase takes only {} MiB of memory, so it is easier to guess",
+                    crate::crypt::scrypt_memory(work.required) >> 20
+                ),
+            )
+            .with_remedy(
+                "free some memory and run `rad backup` again, and choose a long \
+                 passphrase",
+            ),
+            Ok(work) => Check::new(
                 ID,
                 Verdict::Pass,
-                format!("{name} opens only with the passphrase it was encrypted with"),
+                match work {
+                    Some(work) => format!(
+                        "{name} opens only with the passphrase it was encrypted with, and \
+                         checking it takes {} MiB of memory",
+                        crate::crypt::scrypt_memory(work.required) >> 20
+                    ),
+                    None => format!("{name} opens only with the passphrase it was encrypted with"),
+                },
             ),
             Err(Error::PathlessIo(e)) => return Err(Error::io(&archive.path, e)),
             Err(e) => Check::new(
@@ -704,6 +725,16 @@ fn check_archive_encryption(
         },
     )
 }
+
+/// Whether a passphrase archive's scrypt memory is below what `rad backup` writes at least
+/// when memory allows, 256 MiB, and its passphrase is not a drawn move code.
+fn is_light(work: crate::crypt::Work) -> bool {
+    work.required != crate::move_code::MOVE_CODE_WORK_FACTOR
+        && crate::crypt::scrypt_memory(work.required) < LIGHT_BELOW
+}
+
+/// The scrypt memory below which an archive's passphrase counts as lightly stretched, 256 MiB.
+const LIGHT_BELOW: u64 = 256 << 20;
 
 /// Whether the archive would survive whatever takes the home with it.
 fn check_archive_location(
@@ -1501,13 +1532,25 @@ mod tests {
         name: &str,
         encryption: &crate::crypt::Encryption,
     ) -> crate::archives::Archive {
+        archive_at_factor(dir, name, encryption, 18)
+    }
+
+    fn archive_at_factor(
+        dir: &std::path::Path,
+        name: &str,
+        encryption: &crate::crypt::Encryption,
+        work_factor: u8,
+    ) -> crate::archives::Archive {
         use std::io::Write as _;
 
         std::fs::create_dir_all(dir).expect("scratch directory is creatable");
         let path = dir.join(name);
         let file = std::fs::File::create(&path).expect("scratch archive is creatable");
+        // Pinned, because the machine's own timing and free memory would decide the verdict
+        let pinned =
+            matches!(encryption, crate::crypt::Encryption::Passphrase(_)).then_some(work_factor);
         let mut sink =
-            crate::crypt::Sink::new(Box::new(file), encryption, None).expect("sink is buildable");
+            crate::crypt::Sink::new(Box::new(file), encryption, pinned).expect("sink is buildable");
         // The body is empty zstd, because opening an archive builds the decoder, and a junk
         // body would fail there for a reason unrelated to the key
         let body = zstd::encode_all(std::io::empty(), 0).expect("zstd encodes nothing");
@@ -1570,6 +1613,33 @@ mod tests {
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_passphrase_archive_stretched_lightly_is_unknown_with_a_way_out() {
+        let scratch = TestScratch::create("doctor-light-scrypt");
+        let dir = scratch.path_of("backups");
+        let encrypted = crate::crypt::Encryption::Passphrase(zeroize::Zeroizing::new(
+            "open sesame".to_string(),
+        ));
+        let light = archive_at_factor(&dir, "light.tar.zst.age", &encrypted, 16);
+        let check = check_archive_encryption(&Default::default(), Some(&light), None)
+            .expect("the header is readable");
+        assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
+        assert!(check.detail.contains("64 MiB"), "{}", check.detail);
+        assert!(check.remedy.is_some(), "a warning with no way out is a nag");
+
+        // A move code is drawn, so its archive is judged by the code and not the stretching
+        let drawn = archive_at_factor(&dir, "drawn.tar.zst.age", &encrypted, 8);
+        let check = check_archive_encryption(&Default::default(), Some(&drawn), None)
+            .expect("the header is readable");
+        assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
+
+        let full = archive_at_factor(&dir, "full.tar.zst.age", &encrypted, 18);
+        let check = check_archive_encryption(&Default::default(), Some(&full), None)
+            .expect("the header is readable");
+        assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
+        assert!(check.detail.contains("256 MiB"), "{}", check.detail);
     }
 
     #[test]
