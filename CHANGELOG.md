@@ -2,17 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-16
 
 ### Changed
 
-- On every system, `rad backup` now writes passphrase archives whose passphrase needs at most 1 GiB of memory to check, so Grove can open them in a browser on a computer with 8 GB of memory or more. A machine fast enough to have used more now writes an archive whose passphrase is somewhat easier to guess, so choose a long one. Archives written before this release still restore as before. To open one in a browser, take a new backup.
-- `doctor` now says how much memory checking the newest passphrase archive's passphrase takes. Under 256 MiB, when this machine's speed does not explain it, it warns and says what to do.
+- Passphrase archives now need at most 1 GiB of memory to open, so Grove can open them in a browser on a computer with 8 GB of memory or more. On a fast machine that makes the passphrase somewhat easier to guess, so choose a long one. Older archives restore as before. To open one in a browser, take a new backup.
+- `doctor` shows how much memory the newest passphrase archive needs to open, and warns when that is under 256 MiB and this machine's speed does not explain it.
 
 ### Fixed
 
-- On Linux, `rad backup` no longer runs out of memory while it protects the passphrase on a machine with little free memory. It uses at most half the free memory for that, and never lowers it below 64 MiB for lack of memory. Inside a container or a systemd service with a memory limit such as `MemoryMax`, it counts only the memory left under that limit. When it uses less than the machine's speed allows, it says so, and says to free memory, or raise the limit, and run again for the full amount. A backup used to crash on such a machine.
-- On Linux, `restore`, `verify` and `show` of a passphrase archive that needs more memory to check the passphrase than is free, or than a memory limit leaves, now warn that it may be slow or fail. They say to raise the memory limit, or to open the archive on a machine with more free memory, if it does. They used to crash with no message.
+- On Linux, `rad backup` no longer runs out of memory on a machine with little free memory. It uses at most half the free memory, and never goes below 64 MiB for lack of memory. Inside a container or a systemd service with a limit such as `MemoryMax`, it counts only what the limit leaves. When that weakens the archive, it says so and what to do.
+- On Linux, `restore`, `verify` and `show` now warn when an archive needs more memory than is free, and say what to do. They used to crash with no message.
 
 ## [0.6.0] - 2026-12-15
 
