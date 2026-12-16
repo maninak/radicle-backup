@@ -277,11 +277,12 @@ fn fitted_work_factor() -> Result<u8> {
     let free = free_memory();
     let (work_factor, lowered) = written_work_factor(timed, free.map(|free| free.bytes));
     if let (true, Some(free)) = (lowered, free) {
+        let used = scrypt_memory(work_factor) >> 20;
+        let full = scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20;
         eprintln!(
-            "! {free}, so the passphrase is stretched with {} MiB of memory instead of {} MiB, \
-             which makes it easier to guess",
-            scrypt_memory(work_factor) >> 20,
-            scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20
+            "! {free}, so the passphrase is stretched with {used} MiB of memory instead of \
+             {full} MiB, which makes it easier to guess. Close something and run again for the \
+             full {full} MiB"
         );
     }
     Ok(work_factor)
@@ -675,7 +676,8 @@ pub fn decrypting_reader<'a, R: Read + Seek + 'a>(
             {
                 eprintln!(
                     "! checking the passphrase needs {} MiB and {free} without swap, so it may \
-                     take minutes or fail",
+                     take minutes or fail. If it does, open the archive on a machine with more \
+                     free memory",
                     scrypt_memory(required) >> 20
                 );
             }
