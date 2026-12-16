@@ -6,8 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- On Linux, `rad backup` now keeps the memory it uses to protect the passphrase to about half the free memory, 64 MiB at least, so a backup no longer crashes on a machine with little memory. It says so when free memory makes the protection lighter than the machine's speed allows.
-- On Linux, a `restore`, `verify` or `show` of a passphrase archive that needs more memory than is free now warns that it may be slow or fail, instead of only crashing.
+- On Linux, `rad backup` now keeps the memory it uses to protect the passphrase to about half the free memory, 64 MiB at least, so a backup no longer crashes on a machine with little memory. Under a cgroup memory limit, such as a container's or a systemd service's `MemoryMax`, free memory is what the limit leaves. It says so when free memory makes the protection lighter than the machine's speed allows.
+- On Linux, a `restore`, `verify` or `show` of a passphrase archive that needs more memory than is free, or than a memory limit leaves, now warns that it may be slow or fail, instead of only crashing.
 
 ### Changed
 

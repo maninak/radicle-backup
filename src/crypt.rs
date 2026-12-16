@@ -275,12 +275,11 @@ fn timed_work_factor() -> Result<u8> {
 fn fitted_work_factor() -> Result<u8> {
     let timed = timed_work_factor()?;
     let free = free_memory();
-    let (work_factor, lowered) = written_work_factor(timed, free);
+    let (work_factor, lowered) = written_work_factor(timed, free.map(|free| free.bytes));
     if let (true, Some(free)) = (lowered, free) {
         eprintln!(
-            "! this machine has {} MiB of memory free, so the passphrase is stretched with {} \
-             MiB of memory instead of {} MiB, which makes it easier to guess",
-            free >> 20,
+            "! {free}, so the passphrase is stretched with {} MiB of memory instead of {} MiB, \
+             which makes it easier to guess",
             scrypt_memory(work_factor) >> 20,
             scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20
         );
@@ -294,32 +293,97 @@ fn fitted_work_factor() -> Result<u8> {
     Ok(written_work_factor(timed_work_factor()?, None).0)
 }
 
-/// This machine's free memory in bytes, `MemAvailable`, what can be allocated without
-/// swapping. Swap is not counted, because zram swap reports free space that is not real memory.
-/// `None`, said once on stderr, when `/proc/meminfo` has no `MemAvailable`.
-#[cfg(all(feature = "cli", target_os = "linux"))]
-fn free_memory() -> Option<u64> {
-    static ANNOUNCED: std::sync::Once = std::sync::Once::new();
+/// Memory this process can still allocate without swapping, and what holds it there.
+#[cfg(feature = "cli")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FreeMemory {
+    bytes: u64,
+    bound: MemoryBound,
+}
 
-    let unknown = |reason: String| {
-        ANNOUNCED.call_once(|| {
-            eprintln!(
-                "! {reason}, so scrypt's memory is not checked against this machine's free memory"
-            );
-        });
-        None
-    };
-    match std::fs::read_to_string("/proc/meminfo") {
-        Ok(meminfo) => parse_free_memory(&meminfo)
-            .or_else(|| unknown("/proc/meminfo has no readable MemAvailable line".to_string())),
-        Err(e) => unknown(format!("/proc/meminfo could not be read: {e}")),
+/// What sets [`FreeMemory`]: the machine's own free memory, or a memory limit on this process,
+/// such as a container's or a systemd service's `MemoryMax`, which leaves less.
+#[cfg(feature = "cli")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MemoryBound {
+    Machine,
+    Limit,
+}
+
+#[cfg(feature = "cli")]
+impl std::fmt::Display for FreeMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mib = self.bytes >> 20;
+        match self.bound {
+            MemoryBound::Machine => write!(f, "this machine has {mib} MiB of memory free"),
+            MemoryBound::Limit => {
+                write!(f, "the memory limit on this process leaves {mib} MiB free")
+            }
+        }
     }
+}
+
+/// The tighter of the machine's free memory and the room under a memory limit. Either alone
+/// when the other is unknown, and the machine on a tie, because its message is then as true.
+#[cfg(feature = "cli")]
+fn tightest(machine: Option<u64>, limit: Option<u64>) -> Option<FreeMemory> {
+    let machine = machine.map(|bytes| FreeMemory {
+        bytes,
+        bound: MemoryBound::Machine,
+    });
+    let limit = limit.map(|bytes| FreeMemory {
+        bytes,
+        bound: MemoryBound::Limit,
+    });
+    match (machine, limit) {
+        (Some(machine), Some(limit)) if limit.bytes < machine.bytes => Some(limit),
+        (machine, limit) => machine.or(limit),
+    }
+}
+
+/// This process's free memory: `MemAvailable`, what the machine can allocate without swapping,
+/// lowered to the room under the tightest cgroup memory limit it runs in, because `/proc/meminfo`
+/// shows the whole machine and the kernel kills a process at its cgroup's limit. Swap is not
+/// counted, because zram swap reports free space that is not real memory. A figure that cannot
+/// be read is left out, said once on stderr. `None` when neither can be read.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn free_memory() -> Option<FreeMemory> {
+    static MACHINE_ANNOUNCED: std::sync::Once = std::sync::Once::new();
+    static LIMIT_ANNOUNCED: std::sync::Once = std::sync::Once::new();
+
+    let machine = match std::fs::read_to_string("/proc/meminfo") {
+        Ok(meminfo) => parse_free_memory(&meminfo)
+            .ok_or_else(|| "/proc/meminfo has no readable MemAvailable line".to_string()),
+        Err(e) => Err(format!("/proc/meminfo could not be read: {e}")),
+    };
+    let machine = machine
+        .inspect_err(|reason| {
+            MACHINE_ANNOUNCED.call_once(|| {
+                eprintln!(
+                    "! {reason}, so scrypt's memory is not checked against this machine's free \
+                     memory"
+                );
+            });
+        })
+        .ok();
+    let limit = read_cgroup_room()
+        .inspect_err(|reason| {
+            LIMIT_ANNOUNCED.call_once(|| {
+                eprintln!(
+                    "! {reason}, so scrypt's memory is not checked against a memory limit on \
+                     this process, such as a container's"
+                );
+            });
+        })
+        .ok()
+        .flatten();
+    tightest(machine, limit)
 }
 
 /// Free memory is unknown outside Linux, where no `/proc/meminfo` exists to read.
 #[cfg(all(feature = "cli", not(target_os = "linux")))]
-fn free_memory() -> Option<u64> {
-    None
+fn free_memory() -> Option<FreeMemory> {
+    tightest(None, None)
 }
 
 /// Reads `/proc/meminfo`, whose figures the kernel writes in KiB. `None` without
@@ -331,6 +395,229 @@ fn parse_free_memory(meminfo: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix("MemAvailable")?.strip_prefix(':'))?;
     let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
     kib.checked_mul(1024)
+}
+
+/// Where the cgroup tree is mounted, on systemd and in a container with its own namespace. A v1
+/// system mounts its memory hierarchy at `memory` beneath it.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
+/// The room under the tightest cgroup memory limit on this process, v2 or v1. `Ok(None)` when no
+/// limit is set. The reason, when something cannot be read.
+///
+/// Blind spot: a sandbox that gives the process its own cgroup namespace but the host's `/sys`
+/// reads the host's root, which has no limit, and a limit set above a namespace's root is never
+/// visible inside it. lxcfs covers the second by shrinking `/proc/meminfo` itself.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn read_cgroup_room() -> std::result::Result<Option<u64>, String> {
+    let membership = std::fs::read_to_string("/proc/self/cgroup")
+        .map_err(|e| format!("/proc/self/cgroup could not be read: {e}"))?;
+    let root = Path::new(CGROUP_ROOT);
+    if root.join("cgroup.controllers").is_file() {
+        let own = cgroup_v2_path(&membership).ok_or_else(|| {
+            "this process's cgroup is outside the cgroup tree it can see".to_string()
+        })?;
+        return read_cgroup_v2_room(root, own);
+    }
+    let memory = root.join("memory");
+    if memory.is_dir() {
+        let own = cgroup_v1_memory_path(&membership).ok_or_else(|| {
+            "this process's memory cgroup is outside the cgroup tree it can see".to_string()
+        })?;
+        return read_cgroup_v1_room(&memory, own);
+    }
+    // A kernel with the memory controller off, such as one booted with `cgroup_disable=memory`,
+    // mounts no memory hierarchy, and no memory limit can apply to anything on it
+    let controllers = std::fs::read_to_string("/proc/cgroups")
+        .map_err(|e| format!("/proc/cgroups could not be read: {e}"))?;
+    if memory_controller_enabled(&controllers) {
+        Err(format!(
+            "the memory controller is on but {CGROUP_ROOT} has no memory hierarchy mounted"
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether `/proc/cgroups` lists the memory controller as enabled, its last column.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn memory_controller_enabled(controllers: &str) -> bool {
+    controllers.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("memory") && fields.next_back() == Some("1")
+    })
+}
+
+/// The tightest cgroup v2 room from this process's own cgroup up to the root, because a parent's
+/// limit binds every cgroup beneath it.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn read_cgroup_v2_room(root: &Path, own: &Path) -> std::result::Result<Option<u64>, String> {
+    let mut dir = root.join(own);
+    let mut tightest_room: Option<u64> = None;
+    loop {
+        let read = |name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .map_err(|e| format!("{} could not be read: {e}", dir.join(name).display()))
+        };
+        // The host's root cgroup has no limit files, and a level has none while the memory
+        // controller is off there, so no limit can apply at it. A container's own namespace
+        // root does have them, so the root is read too
+        if !dir.join("memory.max").exists() {
+            if !dir.is_dir() {
+                return Err(format!(
+                    "this process's cgroup {} is missing",
+                    dir.display()
+                ));
+            }
+        } else {
+            let room = parse_cgroup_room(
+                &read("memory.max")?,
+                &read("memory.high")?,
+                &read("memory.current")?,
+                &read("memory.stat")?,
+            )
+            .ok_or_else(|| format!("the memory limit files in {} do not parse", dir.display()))?;
+            if let CgroupRoom::Bytes(room) = room {
+                tightest_room = Some(tightest_room.map_or(room, |tightest| tightest.min(room)));
+            }
+        }
+        if dir == root || !dir.pop() {
+            return Ok(tightest_room);
+        }
+    }
+}
+
+/// The cgroup v1 room, from one directory, because v1's `hierarchical_memory_limit` is already
+/// the tightest limit over every ancestor. A container without its own cgroup namespace sees its
+/// cgroup mounted at the hierarchy's root, under the host's path for it, so the root stands in
+/// when that path is not there.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn read_cgroup_v1_room(memory: &Path, own: &Path) -> std::result::Result<Option<u64>, String> {
+    let own = memory.join(own);
+    let dir = if own.is_dir() {
+        own
+    } else {
+        memory.to_path_buf()
+    };
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .map_err(|e| format!("{} could not be read: {e}", dir.join(name).display()))
+    };
+    let room = parse_cgroup_v1_room(&read("memory.usage_in_bytes")?, &read("memory.stat")?)
+        .ok_or_else(|| format!("the memory limit files in {} do not parse", dir.display()))?;
+    Ok(match room {
+        CgroupRoom::Unlimited => None,
+        CgroupRoom::Bytes(room) => Some(room),
+    })
+}
+
+/// A checked cgroup path from one `/proc/self/cgroup` line's last field, relative to the root it
+/// is mounted at. `None` for a path that is not absolute or could climb out of the tree, which is
+/// how the kernel shows a cgroup outside the namespace's root.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn checked_cgroup_path(path: &str) -> Option<&Path> {
+    let path = Path::new(path);
+    let mut components = path.components();
+    (components.next() == Some(std::path::Component::RootDir)
+        && components.all(|component| matches!(component, std::path::Component::Normal(_))))
+    .then(|| {
+        path.strip_prefix("/")
+            .expect("the path starts at the root, checked above")
+    })
+}
+
+/// This process's cgroup v2 path from `/proc/self/cgroup`, relative to [`CGROUP_ROOT`]. `None`
+/// without a v2 line, or for a path that could climb out of the tree.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn cgroup_v2_path(membership: &str) -> Option<&Path> {
+    checked_cgroup_path(
+        membership
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))?,
+    )
+}
+
+/// This process's cgroup v1 memory path from `/proc/self/cgroup`, the line whose controllers
+/// include `memory`, relative to that hierarchy's mount. `None` as for [`cgroup_v2_path`].
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn cgroup_v1_memory_path(membership: &str) -> Option<&Path> {
+    checked_cgroup_path(membership.lines().find_map(|line| {
+        let mut fields = line.splitn(3, ':');
+        let _hierarchy = fields.next()?;
+        let controllers = fields.next()?;
+        let path = fields.next()?;
+        controllers
+            .split(',')
+            .any(|c| c == "memory")
+            .then_some(path)
+    })?)
+}
+
+/// The room left under one cgroup level's memory limit.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CgroupRoom {
+    Unlimited,
+    Bytes(u64),
+}
+
+/// The bytes of file cache in a `memory.stat`, active and inactive, under v2's names or v1's
+/// hierarchical `total_` ones. `None` without both.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn file_cache(stat: &str, prefix: &str) -> Option<u64> {
+    let field = |name: &str| {
+        stat.lines().find_map(|line| {
+            line.strip_prefix(&format!("{prefix}{name} "))?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    field("active_file")?.checked_add(field("inactive_file")?)
+}
+
+/// One cgroup v2 level's room from its `memory.max`, `memory.high`, `memory.current` and
+/// `memory.stat`: the lower limit, less what is in use and cannot be reclaimed. `memory.high`
+/// counts, because past it the kernel stalls the process in reclaim. File cache, active or
+/// inactive, does not count as in use, because the kernel reclaims it before it kills anything,
+/// the same pages `MemAvailable` counts as free. `None` when a file does not parse.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn parse_cgroup_room(max: &str, high: &str, current: &str, stat: &str) -> Option<CgroupRoom> {
+    let limit = |figure: &str| match figure.trim() {
+        "max" => Some(None),
+        bytes => bytes.parse::<u64>().ok().map(Some),
+    };
+    let Some(limit) = limit(max)?.into_iter().chain(limit(high)?).min() else {
+        return Some(CgroupRoom::Unlimited);
+    };
+    let current = current.trim().parse::<u64>().ok()?;
+    let cache = file_cache(stat, "")?;
+    Some(CgroupRoom::Bytes(
+        limit.saturating_sub(current.saturating_sub(cache)),
+    ))
+}
+
+/// A v1 cgroup's room from its `memory.usage_in_bytes` and `memory.stat`, whose
+/// `hierarchical_memory_limit` is the tightest over its ancestors, less what cannot be reclaimed
+/// as in [`parse_cgroup_room`]. A limit set on an ancestor is measured against this cgroup's
+/// usage only, so a sibling's use is missed. v1 writes no limit as a page-rounded `i64::MAX`, so a limit no
+/// machine could hold counts as none. `None` when a figure does not parse.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn parse_cgroup_v1_room(usage: &str, stat: &str) -> Option<CgroupRoom> {
+    let limit = stat
+        .lines()
+        .find_map(|line| line.strip_prefix("hierarchical_memory_limit "))?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if limit >= 1 << 62 {
+        return Some(CgroupRoom::Unlimited);
+    }
+    let usage = usage.trim().parse::<u64>().ok()?;
+    let cache = file_cache(stat, "total_")?;
+    Some(CgroupRoom::Bytes(
+        limit.saturating_sub(usage.saturating_sub(cache)),
+    ))
 }
 
 /// Wraps a reader so that it yields plaintext, whatever the archive was encrypted with.
@@ -384,13 +671,12 @@ pub fn decrypting_reader<'a, R: Read + Seek + 'a>(
             // allocation past free memory can abort the process with no message.
             #[cfg(feature = "cli")]
             if let Some(free) = free_memory()
-                && scrypt_memory(required) > free
+                && scrypt_memory(required) > free.bytes
             {
                 eprintln!(
-                    "! checking the passphrase needs {} MiB and this machine has {} MiB free \
-                     without swap, so it may take minutes or fail",
-                    scrypt_memory(required) >> 20,
-                    free >> 20
+                    "! checking the passphrase needs {} MiB and {free} without swap, so it may \
+                     take minutes or fail",
+                    scrypt_memory(required) >> 20
                 );
             }
             identity.set_max_work_factor(required);
@@ -1550,6 +1836,144 @@ mod tests {
         .concat();
         assert_eq!(parse_free_memory(&meminfo), Some(786_432 * 1024));
         assert_eq!(parse_free_memory(&line("MemTotal", 1_004_500)), None);
+    }
+
+    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[test]
+    fn a_process_cgroup_is_read_from_its_own_line_and_never_climbs_out() {
+        let v2 = "0::/system.slice/radicle-backup.service\n";
+        assert_eq!(
+            cgroup_v2_path(v2),
+            Some(Path::new("system.slice/radicle-backup.service"))
+        );
+        // A hybrid system lists its v1 hierarchies beside the v2 line
+        let hybrid = "12:cpuacct,memory:/user.slice\n1:name=systemd:/user.slice\n0::/\n";
+        assert_eq!(cgroup_v2_path(hybrid), Some(Path::new("")));
+        assert_eq!(cgroup_v1_memory_path(hybrid), Some(Path::new("user.slice")));
+        assert_eq!(cgroup_v1_memory_path("4:memsw:/a\n0::/b\n"), None);
+        assert_eq!(cgroup_v2_path("4:memory:/docker/abc\n"), None);
+        // The kernel shows a cgroup outside the namespace's root as a climb
+        assert_eq!(cgroup_v2_path("0::/../../etc\n"), None);
+        assert_eq!(cgroup_v1_memory_path("4:memory:/../x\n"), None);
+        assert_eq!(cgroup_v2_path("0::relative\n"), None);
+        let controllers = |memory: &str| {
+            format!(
+                "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpu\t2\t90\t1\nmemory\t{memory}\n"
+            )
+        };
+        assert!(memory_controller_enabled(&controllers("0\t103\t1")));
+        assert!(!memory_controller_enabled(&controllers("0\t1\t0")));
+        assert!(!memory_controller_enabled(
+            "#subsys_name\thierarchy\tnum_cgroups\tenabled\n"
+        ));
+    }
+
+    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[test]
+    fn room_under_a_cgroup_limit_is_the_lower_limit_less_what_cannot_be_reclaimed() {
+        const MIB: u64 = 1 << 20;
+        let unlimited = || "max\n".to_string();
+        let mib = |n: u64| format!("{}\n", n * MIB);
+        let stat = |prefix: &str, active: u64, inactive: u64| {
+            format!(
+                "{prefix}anon 1000\n{prefix}active_file {}\n{prefix}inactive_file {}\n",
+                active * MIB,
+                inactive * MIB
+            )
+        };
+        // (max, high, current, active and inactive file cache in MiB, expected)
+        let cases = [
+            (
+                unlimited(),
+                unlimited(),
+                mib(50),
+                (0, 0),
+                Some(CgroupRoom::Unlimited),
+            ),
+            (
+                mib(300),
+                unlimited(),
+                mib(100),
+                (0, 0),
+                Some(CgroupRoom::Bytes(200 * MIB)),
+            ),
+            (
+                unlimited(),
+                mib(300),
+                mib(100),
+                (0, 0),
+                Some(CgroupRoom::Bytes(200 * MIB)),
+            ),
+            (
+                mib(300),
+                mib(250),
+                mib(100),
+                (0, 0),
+                Some(CgroupRoom::Bytes(150 * MIB)),
+            ),
+            (
+                mib(300),
+                unlimited(),
+                mib(290),
+                (100, 140),
+                Some(CgroupRoom::Bytes(250 * MIB)),
+            ),
+            (
+                mib(300),
+                unlimited(),
+                mib(310),
+                (0, 0),
+                Some(CgroupRoom::Bytes(0)),
+            ),
+            ("lots\n".to_string(), unlimited(), mib(1), (0, 0), None),
+        ];
+        for (max, high, current, (active, inactive), expected) in cases {
+            assert_eq!(
+                parse_cgroup_room(&max, &high, &current, &stat("", active, inactive)),
+                expected,
+                "max {max:?}, high {high:?}, current {current:?}, cache {active} + {inactive}"
+            );
+        }
+        assert_eq!(
+            parse_cgroup_room(&mib(300), "max", &mib(1), "anon 1\n"),
+            None
+        );
+
+        // v1 states the limit already resolved over every ancestor, and no limit as i64::MAX
+        let v1 = |limit: u64, active, inactive| {
+            format!(
+                "hierarchical_memory_limit {limit}\n{}",
+                stat("total_", active, inactive)
+            )
+        };
+        assert_eq!(
+            parse_cgroup_v1_room(&mib(290), &v1(300 * MIB, 100, 140)),
+            Some(CgroupRoom::Bytes(250 * MIB))
+        );
+        assert_eq!(
+            parse_cgroup_v1_room(&mib(290), &v1(9_223_372_036_854_771_712, 0, 0)),
+            Some(CgroupRoom::Unlimited)
+        );
+        // The cgroup's own, non-hierarchical figures are not the ones that count
+        assert_eq!(parse_cgroup_v1_room(&mib(1), &stat("", 0, 0)), None);
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn free_memory_is_the_tighter_of_the_machine_and_its_memory_limit() {
+        let free = |bytes, bound| Some(FreeMemory { bytes, bound });
+        // (machine, limit, expected)
+        let cases = [
+            (Some(800), Some(300), free(300, MemoryBound::Limit)),
+            (Some(300), Some(800), free(300, MemoryBound::Machine)),
+            (Some(300), Some(300), free(300, MemoryBound::Machine)),
+            (Some(300), None, free(300, MemoryBound::Machine)),
+            (None, Some(300), free(300, MemoryBound::Limit)),
+            (None, None, None),
+        ];
+        for (machine, limit, expected) in cases {
+            assert_eq!(tightest(machine, limit), expected, "{machine:?}, {limit:?}");
+        }
     }
 
     #[test]
