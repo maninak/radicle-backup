@@ -1960,6 +1960,47 @@ mod tests {
         assert_eq!(parse_cgroup_v1_room(&mib(1), &stat("", 0, 0)), None);
     }
 
+    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[test]
+    fn the_cgroup_walk_takes_the_tightest_limit_from_its_own_level_up_to_the_root() {
+        const MIB: u64 = 1 << 20;
+        let root = std::env::temp_dir().join(format!("rad-backup-cgroups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // One level's limit files, with nothing in use but `current` and no file cache
+        let level = |path: &str, max: &str, current: u64| {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).expect("the scratch tree is creatable");
+            for (name, body) in [
+                ("memory.max", max.to_string()),
+                ("memory.high", "max".to_string()),
+                ("memory.current", (current * MIB).to_string()),
+                (
+                    "memory.stat",
+                    "active_file 0\ninactive_file 0\n".to_string(),
+                ),
+            ] {
+                std::fs::write(dir.join(name), body).expect("the scratch tree is writable");
+            }
+        };
+        let mib = |n: u64| (n * MIB).to_string();
+        let own = Path::new("system.slice/job");
+        // The service has no limit and its slice leaves 150 MiB, so the parent decides
+        level("system.slice/job", "max", 10);
+        level("system.slice", &mib(200), 50);
+        level("", &mib(900), 100);
+        assert_eq!(read_cgroup_v2_room(&root, own), Ok(Some(150 * MIB)));
+        // The root's own limit counts, as a container's namespace root holds the container's
+        level("", &mib(100), 40);
+        assert_eq!(read_cgroup_v2_room(&root, own), Ok(Some(60 * MIB)));
+        // A limit on the process's own level binds when it is the tightest
+        level("system.slice/job", &mib(30), 10);
+        assert_eq!(read_cgroup_v2_room(&root, own), Ok(Some(20 * MIB)));
+        // A cgroup the tree does not hold is an error, never a guess of no limit
+        assert!(read_cgroup_v2_room(&root, Path::new("gone/away")).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[cfg(feature = "cli")]
     #[test]
     fn free_memory_is_the_tighter_of_the_machine_and_its_memory_limit() {
