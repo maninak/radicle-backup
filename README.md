@@ -65,7 +65,7 @@ radicle-backup/packaging/release/verify.sh <the directory you downloaded into>
 ### From source
 
 ```sh
-cargo install radicle-backup
+cargo install --locked radicle-backup
 ```
 
 `git` and `rad` on `PATH` are required at runtime. Without `rad`, a backup cannot tell which repositories are private and may leave them out, and `restore` can neither compare anything with the network nor rebuild the lists of issues and patches. The Rust floor is `rust-version` in `Cargo.toml`, and `cargo` says so if yours is older.

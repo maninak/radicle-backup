@@ -72,9 +72,10 @@ pub enum Sink<'a> {
 impl<'a> Sink<'a> {
     /// Opens the encryption layer over `output`.
     ///
-    /// `work_factor` pins a passphrase archive's scrypt work factor. `None` lets age time this
-    /// machine, which is what `rad-backup` writes. A pin suits a writer that cannot time itself
-    /// or whose archives must open on slower devices, such as a browser.
+    /// `work_factor` pins a passphrase archive's scrypt work factor. `None` takes age's timing
+    /// of this machine, capped at 20 and, in the CLI on Linux, at what half the free memory holds, which
+    /// is what `rad-backup` writes. A pin suits a writer whose archives must open on slower
+    /// devices, such as a browser.
     pub fn new(
         output: Box<dyn Write + 'a>,
         encryption: &Encryption,
@@ -82,12 +83,13 @@ impl<'a> Sink<'a> {
     ) -> Result<Self> {
         let encryptor = match (encryption, work_factor) {
             (Encryption::Plaintext, None) => return Ok(Self::Plaintext(output)),
-            (Encryption::Passphrase(passphrase), None) => {
-                age::Encryptor::with_user_passphrase(SecretString::from(passphrase.to_string()))
-            }
-            // `with_user_passphrase` is this same recipient with age's timed work factor, so
-            // a pin changes the factor and nothing else in the header
-            (Encryption::Passphrase(passphrase), Some(work_factor)) => {
+            // age's `with_user_passphrase` is this same recipient at age's timed work factor,
+            // so the factor is the only part of the header the choice changes
+            (Encryption::Passphrase(passphrase), work_factor) => {
+                let work_factor = match work_factor {
+                    Some(pinned) => pinned,
+                    None => fitted_work_factor()?,
+                };
                 let recipient = pinned_recipient(passphrase, work_factor)?;
                 age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))?
             }
@@ -185,6 +187,152 @@ pub const MOVE_WORK_FACTOR: u8 = 18;
 /// age's own documentation calls values above 22 a denial-of-service risk
 const MAX_SCRYPT_WORK_FACTOR: u8 = 22;
 
+/// The highest scrypt work factor written without a pin, 1 GiB of memory. age's scrypt cannot
+/// allocate the 2 GiB of factor 21 on wasm32, so a browser could not open such an archive.
+const MAX_WRITTEN_WORK_FACTOR: u8 = 20;
+
+/// The lowest work factor free memory pushes a written archive down to, 64 MiB.
+const MIN_FITTED_WORK_FACTOR: u8 = 16;
+
+/// The work factor written when age's probed `target` is outside what age can produce, 256 MiB.
+const FALLBACK_WORK_FACTOR: u8 = 18;
+
+/// The bytes scrypt allocates at a work factor, `128 * r * 2^work_factor` with age's r of 8.
+fn scrypt_memory(work_factor: u8) -> u64 {
+    1024u64 << work_factor
+}
+
+/// The work factor a passphrase archive is written at without a pin: age's `timed` one, at
+/// most [`MAX_WRITTEN_WORK_FACTOR`], and at most what half of `free_memory` bytes holds, though
+/// never below [`MIN_FITTED_WORK_FACTOR`] for memory's sake. Unknown free memory sets no limit.
+/// The `bool` is whether free memory lowered the factor.
+fn written_work_factor(timed: u8, free_memory: Option<u64>) -> (u8, bool) {
+    let work_factor = timed.min(MAX_WRITTEN_WORK_FACTOR);
+    let Some(free) = free_memory else {
+        return (work_factor, false);
+    };
+    let fits = (MIN_FITTED_WORK_FACTOR..=MAX_WRITTEN_WORK_FACTOR)
+        .rev()
+        .find(|&candidate| scrypt_memory(candidate) <= free / 2)
+        .unwrap_or(MIN_FITTED_WORK_FACTOR);
+    if fits < work_factor {
+        (fits, true)
+    } else {
+        (work_factor, false)
+    }
+}
+
+/// age's own one-second work factor for this machine, the one `with_user_passphrase` writes.
+///
+/// age keeps its timing private, and reports it only beside a refusal, so this offers a
+/// well-formed stanza at work factor 1 to an identity that accepts no work at all.
+fn timed_work_factor() -> Result<u8> {
+    use age::Identity as _;
+
+    let mut probe = age::scrypt::Identity::new(SecretString::from(String::new()));
+    probe.set_max_work_factor(0);
+    let stanza = age_core::format::Stanza {
+        tag: "scrypt".to_string(),
+        // 22 base64 characters are age's 16-byte salt
+        args: vec!["A".repeat(22), "1".to_string()],
+        body: vec![0; age_core::format::FILE_KEY_BYTES + 16],
+    };
+    match probe.unwrap_stanza(&stanza) {
+        Some(Err(age::DecryptError::ExcessiveWork { target, .. })) => {
+            // age guarantees nothing about `target`, and its timing loop starts at 10 and only
+            // rises. A value outside what a work factor can be means an age change altered what
+            // it reports, and trusting it could write a weak archive without a word, so write
+            // the fallback and say so. Only the CLI can say it, so a library build falls back
+            // silently, to the same 18 age itself writes where it cannot time the machine.
+            if (10..=63).contains(&target) {
+                Ok(target)
+            } else {
+                #[cfg(feature = "cli")]
+                eprintln!(
+                    "! age reported a scrypt work factor of {target} for this machine, which it \
+                     never should, so {} MiB of memory is the starting point instead",
+                    scrypt_memory(FALLBACK_WORK_FACTOR) >> 20
+                );
+                Ok(FALLBACK_WORK_FACTOR)
+            }
+        }
+        other => {
+            let answer = match other {
+                Some(Err(error)) => format!("{error:?}"),
+                Some(Ok(_)) => "a file key".to_string(),
+                None => "nothing".to_string(),
+            };
+            Err(Error::Age(format!(
+                "age did not report its timing of this machine's scrypt work, and answered \
+                 {answer} to a work factor of 1"
+            )))
+        }
+    }
+}
+
+/// [`written_work_factor`] for this machine, saying on stderr when free memory lowered it.
+#[cfg(feature = "cli")]
+fn fitted_work_factor() -> Result<u8> {
+    let timed = timed_work_factor()?;
+    let free = free_memory();
+    let (work_factor, lowered) = written_work_factor(timed, free);
+    if let (true, Some(free)) = (lowered, free) {
+        eprintln!(
+            "! this machine has {} MiB of memory free, so the passphrase is stretched with {} \
+             MiB of memory instead of {} MiB, which makes it easier to guess",
+            free >> 20,
+            scrypt_memory(work_factor) >> 20,
+            scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20
+        );
+    }
+    Ok(work_factor)
+}
+
+/// [`written_work_factor`] for this machine. A library build reads no memory figure.
+#[cfg(not(feature = "cli"))]
+fn fitted_work_factor() -> Result<u8> {
+    Ok(written_work_factor(timed_work_factor()?, None).0)
+}
+
+/// This machine's free memory in bytes, `MemAvailable`, what can be allocated without
+/// swapping. Swap is not counted, because zram swap reports free space that is not real memory.
+/// `None`, said once on stderr, when `/proc/meminfo` has no `MemAvailable`.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn free_memory() -> Option<u64> {
+    static ANNOUNCED: std::sync::Once = std::sync::Once::new();
+
+    let unknown = |reason: String| {
+        ANNOUNCED.call_once(|| {
+            eprintln!(
+                "! {reason}, so scrypt's memory is not checked against this machine's free memory"
+            );
+        });
+        None
+    };
+    match std::fs::read_to_string("/proc/meminfo") {
+        Ok(meminfo) => parse_free_memory(&meminfo)
+            .or_else(|| unknown("/proc/meminfo has no readable MemAvailable line".to_string())),
+        Err(e) => unknown(format!("/proc/meminfo could not be read: {e}")),
+    }
+}
+
+/// Free memory is unknown outside Linux, where no `/proc/meminfo` exists to read.
+#[cfg(all(feature = "cli", not(target_os = "linux")))]
+fn free_memory() -> Option<u64> {
+    None
+}
+
+/// Reads `/proc/meminfo`, whose figures the kernel writes in KiB. `None` without
+/// `MemAvailable`.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+fn parse_free_memory(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable")?.strip_prefix(':'))?;
+    let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    kib.checked_mul(1024)
+}
+
 /// Wraps a reader so that it yields plaintext, whatever the archive was encrypted with.
 ///
 /// `max_work_factor` is the highest scrypt work factor a passphrase archive may ask for.
@@ -231,6 +379,20 @@ pub fn decrypting_reader<'a, R: Read + Seek + 'a>(
             && work.required <= MAX_SCRYPT_WORK_FACTOR
         {
             let required = work.required;
+            // Only warned, because a restore is never blocked on an estimate. Swap is not
+            // counted, because zram swap reports free space that is not real memory, and an
+            // allocation past free memory can abort the process with no message.
+            #[cfg(feature = "cli")]
+            if let Some(free) = free_memory()
+                && scrypt_memory(required) > free
+            {
+                eprintln!(
+                    "! checking the passphrase needs {} MiB and this machine has {} MiB free \
+                     without swap, so it may take minutes or fail",
+                    scrypt_memory(required) >> 20,
+                    free >> 20
+                );
+            }
             identity.set_max_work_factor(required);
             // Announced, because nothing else is printed while scrypt runs. Only the CLI has a
             // terminal to announce it on
@@ -1348,6 +1510,46 @@ mod tests {
         assert!(refused.is_err(), "{refused:?}");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_written_work_factor_is_the_lowest_of_speed_the_cap_and_half_the_free_memory() {
+        const MIB: u64 = 1 << 20;
+        // (timed, free memory, expected)
+        let cases = [
+            (20, Some(800 * MIB), (18, true)),
+            (21, Some(1024 * MIB), (19, true)),
+            (17, Some(16 * 1024 * MIB), (17, false)),
+            (20, Some(64 * MIB), (16, true)),
+            (14, Some(64 * MIB), (14, false)),
+            (18, Some(512 * MIB), (18, false)),
+            (21, None, (20, false)),
+            (19, None, (19, false)),
+        ];
+        for (timed, free, expected) in cases {
+            assert_eq!(
+                written_work_factor(timed, free),
+                expected,
+                "timed {timed}, free {free:?}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[test]
+    fn free_memory_is_read_from_mem_available_in_kib() {
+        // The kernel pads each figure to a column
+        let line = |name: &str, kib: u64| format!("{:<16}{kib:>8} kB\n", format!("{name}:"));
+        let meminfo = [
+            line("MemTotal", 1_004_500),
+            line("MemFree", 120_000),
+            line("MemAvailable", 786_432),
+            line("SwapTotal", 2_097_148),
+            line("SwapFree", 2_000_000),
+        ]
+        .concat();
+        assert_eq!(parse_free_memory(&meminfo), Some(786_432 * 1024));
+        assert_eq!(parse_free_memory(&line("MemTotal", 1_004_500)), None);
     }
 
     #[test]

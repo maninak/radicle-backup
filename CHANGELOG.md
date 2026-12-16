@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
+## [Unreleased]
+
+### Fixed
+
+- On Linux, `rad backup` now keeps the memory it uses to protect the passphrase to about half the free memory, 64 MiB at least, so a backup no longer crashes on a machine with little memory. It says so when free memory makes the protection lighter than the machine's speed allows.
+- On Linux, a `restore`, `verify` or `show` of a passphrase archive that needs more memory than is free now warns that it may be slow or fail, instead of only crashing.
+
+### Changed
+
+- On every system, `rad backup` now writes passphrase archives that need at most 1 GiB to open, so a browser can open them. A machine fast enough to have used more now writes a lighter one.
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

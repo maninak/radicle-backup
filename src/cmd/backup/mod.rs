@@ -63,7 +63,7 @@ pub enum Purpose {
 /// How the archive is locked, which a move decides for itself.
 pub enum Seal<'a> {
     /// As the flags say, asking for a passphrase when one is needed, at the scrypt work factor
-    /// age times on this machine.
+    /// age times on this machine, capped at 20 and fitted to free memory on Linux.
     Asked,
     /// As the flags say, at this pinned scrypt work factor.
     AskedAt(u8),
