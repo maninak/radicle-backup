@@ -10,7 +10,7 @@ Patches are welcome either way: `rad patch` against that clone, or a GitHub pull
 
 Open an issue for anything that changes behaviour, adds a flag or touches the archive format. Small fixes need no ceremony.
 
-## The bar
+## Checks
 
 ```sh
 just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
