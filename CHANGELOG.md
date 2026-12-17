@@ -6,13 +6,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- Passphrase archives now need at most 1 GiB of memory to open, so Grove can open them in a browser on a computer with 8 GB of memory or more. On a fast machine that makes the passphrase somewhat easier to guess, so choose a long one. Older archives restore as before. To open one in a browser, take a new backup.
-- `doctor` shows how much memory the newest passphrase archive needs to open, and warns when that is under 256 MiB and this machine's speed does not explain it.
+- Passphrase archives now need at most 1 GiB of memory to open, so Grove can open them in a browser. That makes the passphrase somewhat easier to guess on a fast machine, so choose a long one. Take a new backup to open an older archive in a browser.
+- `doctor` shows how much memory the newest passphrase archive needs to open, and warns when that is unusually low.
 
 ### Fixed
 
-- On Linux, `rad backup` no longer runs out of memory on a machine with little free memory. It uses at most half the free memory, and never goes below 64 MiB for lack of memory. Inside a container or a systemd service with a limit such as `MemoryMax`, it counts only what the limit leaves. When that weakens the archive, it says so and what to do.
-- On Linux, `restore`, `verify` and `show` now warn when an archive needs more memory than is free, and say what to do. They used to crash with no message.
+- On Linux, `rad backup` no longer runs out of memory when little is free. It uses at most half the free memory, within any container or systemd limit, and says when that weakens the archive.
+- On Linux, `restore`, `verify` and `show` now warn when an archive needs more memory than is free. They used to crash with no message.
 
 ## [0.6.0] - 2026-12-15
 
