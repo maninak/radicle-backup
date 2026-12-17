@@ -62,7 +62,7 @@ impl Git {
     }
 
     /// What `HEAD` is a symbolic ref to, which a bundle does not carry and a restore must set
-    /// back by hand.
+    /// back manually.
     pub fn head_target(&self, git_dir: &Path) -> Result<Option<String>> {
         let printed = self.tool.answer(&[
             "--git-dir".as_ref(),

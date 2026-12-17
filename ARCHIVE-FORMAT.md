@@ -102,7 +102,7 @@ Fields that carry weight:
 - **`node.wasRunning`** records that storage was read while a node could write to it. The databases are still consistent (they are snapshotted, not copied), but a repository fetched during the run may be missing its newest refs.
 - **`node.whyRunningIsUnknown`** is present only when the run could not reach the control socket at all, and holds the error it got. `node.wasRunning` is then `true` as a precaution rather than as a reading, because a node wrongly assumed up costs a warning and one wrongly assumed down costs an identity. A reader that repeats `wasRunning` as a sighting must check this key first.
 
-## Reading one by hand
+## Reading one manually
 
 ```sh
 age -d archive.tar.zst.age | zstd -dc | tar -tv        # what is in it
@@ -122,7 +122,7 @@ git --git-dir ~/.radicle/storage/$rid symbolic-ref HEAD "$(jq -r '.repos[]|selec
 
 `fetch.fsckObjects` because a bundle is the one part of an archive that nothing else validates, and one can carry a tree entry named `.git` or `..`. Git consults that setting on a bundle only from 2.46; an older one accepts it and checks nothing, so a run that says nothing looks exactly like one that checked.
 
-The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must not trust, below. It does not check digests either: compare `sha256sum` output against the manifest by hand, or use `rad-backup verify`. Drop `age -d` for a plaintext archive. `restore.sh` inside the archive is this loop, for every repository.
+The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must not trust, below. It does not check digests either: compare `sha256sum` output against the manifest manually, or use `rad-backup verify`. Drop `age -d` for a plaintext archive. `restore.sh` inside the archive is this loop, for every repository.
 
 ## Move codes
 
@@ -135,7 +135,7 @@ A code is 7 groups of 5 capital letters, such as `JYYWD-LNRXA-IUUTS-YKVZI-AYHXT-
 - The passphrase is the 7 groups in capitals joined by `-`, 41 characters.
 - A reader may accept any case and any separators, and read `0` as `O` and `1` as `I`. It hands age the 41-character form above.
 
-Scrypt work factor 8 marks an archive encrypted with a move code. There a reader asks for a code and parses what is typed. Text that is not a valid code is still tried as typed, so a passphrase archive written at factor 8 by hand opens. At any other factor a reader uses the text as typed. Factors 1 to 7 and 9 are reserved for later code formats. `tests/fixtures/move-code-vectors.json` holds codes and spellings to test a reader against.
+Scrypt work factor 8 marks an archive encrypted with a move code. There a reader asks for a code and parses what is typed. Text that is not a valid code is still tried as typed, so a passphrase archive written at factor 8 manually opens. At any other factor a reader uses the text as typed. Factors 1 to 7 and 9 are reserved for later code formats. `tests/fixtures/move-code-vectors.json` holds codes and spellings to test a reader against.
 
 ## Compatibility rules
 

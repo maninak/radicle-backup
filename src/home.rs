@@ -548,7 +548,7 @@ mod tests {
             home.what_a_restore_would_overwrite()
         );
 
-        // The first retired key can be moved away by hand, and `retired_path` never reuses a
+        // The first retired key can be moved away manually, and `retired_path` never reuses a
         // freed name, so no single-name probe finds the numbered key
         let numbered = crate::cmd::migrate::retired_path(&keys);
         std::fs::write(&numbered, b"another displaced key").expect("the second key is writable");

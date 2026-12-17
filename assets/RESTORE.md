@@ -1,4 +1,4 @@
-# Restoring this Radicle home by hand
+# Restoring this Radicle home manually
 
 This archive was written by `rad-backup` on {{CREATED}}, from `{{RAD_HOME}}` on `{{HOST}}`. It holds the identity `{{ALIAS}}` (`{{DID}}`).
 

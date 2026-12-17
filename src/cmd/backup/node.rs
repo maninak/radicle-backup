@@ -175,13 +175,13 @@ pub(super) fn quiesce<'a>(
                     "check who owns the node directory and its control socket, then run \
                          again; the node is being started again in case the stop did work"
                 }
-                false => "stop it by hand and run again, or run without --stop-node",
+                false => "stop it manually and run again, or run without --stop-node",
             },
         )
     } else {
         Error::refused(
             format!("`rad node stop` failed, and {still_up}"),
-            "read what it said above, stop it by hand, or run without --stop-node",
+            "read what it said above, stop it manually, or run without --stop-node",
         )
     })
 }

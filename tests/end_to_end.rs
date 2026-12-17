@@ -16,7 +16,7 @@ const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon aba
 /// The identity `WORDS` rebuilds.
 ///
 /// A change in key derivation would orphan every printed recovery sheet, so this DID is
-/// spelled out by hand.
+/// spelled out manually.
 const DID: &str = "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp";
 
 const KEY_PASSPHRASE: &str = "the key passphrase";
@@ -1456,7 +1456,7 @@ fn restore_with_planted_config(fixture: &Fixture, planted: &str) -> BothWays {
     let ran = fixture.run(&["restore", "--yes", &archive.to_string_lossy()], &by_tool);
     let tool_said = stderr(&ran);
 
-    let extracted = fixture.path("by-hand");
+    let extracted = fixture.path("manual");
     std::fs::create_dir_all(&extracted).expect("the extraction directory is creatable");
     let bytes = std::fs::read(&archive).expect("the archive is readable");
     let mut tarball = Vec::new();
@@ -1738,7 +1738,7 @@ fn move_code_refuses_while_the_moved_key_could_be_back_and_a_plain_move_clears_i
         stderr(&ran)
     );
 
-    // A user putting the key back by hand may copy only the secret file
+    // A user putting the key back manually may copy only the secret file
     let public = std::fs::read(keys.join("radicle.pub")).expect("the public key is readable");
     std::fs::remove_file(keys.join("radicle.pub")).expect("the public key is removable");
     std::fs::copy(keys.join("radicle.retired"), keys.join("radicle"))

@@ -289,7 +289,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 ///
 /// The node id comes from the public half an OpenSSH private key file carries in clear, so no
 /// passphrase is asked. `keys/radicle.pub` plays no part, because a finished move leaves it in
-/// place and a user who puts the key back by hand may copy only the secret file.
+/// place and a user who puts the key back manually may copy only the secret file.
 fn refuse_while_the_moved_key_is_back(ctx: &Ctx, kept: &Kept) -> Result<()> {
     let key = ctx.home.secret_key();
     match std::fs::symlink_metadata(&key) {

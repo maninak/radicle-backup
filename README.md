@@ -502,7 +502,7 @@ If this tool is useful to you:
 
 - 💛 Chip in with a [donation](https://maninak.com/donate).
 - 🌱 `rad seed rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J` to keep a copy on the network, and ⭐ star it on [GitHub](https://github.com/maninak/radicle-backup).
-- 🗣️ Tell someone who doesn't keep Radicle home backups, or does them by hand.
+- 🗣️ Tell someone who doesn't keep Radicle home backups, or does them manually.
 
 ## License
 

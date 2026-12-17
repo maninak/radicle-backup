@@ -756,7 +756,7 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
     let migrate = format!("run `{home} rad cob migrate`");
     let recache =
         |kind: Cached, rid: &str| format!("`{home} rad {} cache --repo {rid}`", kind.subcommand());
-    let by_hand = &format!(
+    let manual = &format!(
         "{migrate}, then {} and {} for each repository",
         recache(Cached::Issues, "<rid>"),
         recache(Cached::Patches, "<rid>")
@@ -767,7 +767,7 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
             "{}, so your issues and patches will not show yet",
             crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
         ));
-        ctx.term.detail(by_hand);
+        ctx.term.detail(manual);
         return;
     }
     ctx.term.step(&format!(
@@ -777,7 +777,7 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
     if let Some(why) = rad.migrate_cobs().unwrap_or_else(|e| Some(e.one_line())) {
         ctx.term.warn("your issues and patches will not show yet");
         ctx.term.detail(&format!("`rad cob migrate` failed: {why}"));
-        ctx.term.detail(by_hand);
+        ctx.term.detail(manual);
         return;
     }
     let mut failed = Vec::new();
@@ -1643,7 +1643,7 @@ fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
             ),
         };
         ctx.term.warn(&format!(
-            "{count} skipped. {ids}: {}. Seed or follow {them} by hand",
+            "{count} skipped. {ids}: {}. Seed or follow {them} manually",
             crate::term::shortlist(&skipped)
         ));
     }

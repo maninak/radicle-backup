@@ -446,7 +446,7 @@ mod tests {
     fn a_snapshot_carries_rows_a_plain_file_copy_would_lose() {
         let source = scratch("snapshot-source");
         let destination = scratch("snapshot-destination");
-        let by_hand = scratch("snapshot-by-hand");
+        let manual = scratch("snapshot-manual");
 
         // `live` stays open, because closing the last connection checkpoints the log
         let live = Connection::open(&source).expect("scratch database opens");
@@ -459,21 +459,21 @@ mod tests {
         );
 
         snapshot(&source, &destination).expect("snapshot succeeds");
-        std::fs::copy(&source, &by_hand).expect("the source file is copyable");
+        std::fs::copy(&source, &manual).expect("the source file is copyable");
 
         let copied = read_policies(&destination).expect("the copy is a database");
         assert_eq!(copied.seeding.len(), 2);
         assert_eq!(copied.following.len(), 3);
 
         // The control, showing what a plain copy of the file hands a reader
-        let lost = read_policies(&by_hand).unwrap_or_default();
+        let lost = read_policies(&manual).unwrap_or_default();
         assert!(
             lost.seeding.is_empty() && lost.following.is_empty(),
             "a plain copy of a database with a hot log must not hold the rows: {lost:?}"
         );
 
         drop(live);
-        for path in [&source, &destination, &by_hand] {
+        for path in [&source, &destination, &manual] {
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("db-wal"));
             let _ = std::fs::remove_file(path.with_extension("db-shm"));

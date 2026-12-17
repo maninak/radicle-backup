@@ -1077,7 +1077,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Builds an archive by hand, to test entry types the writer never emits.
+    /// Builds an archive manually, to test entry types the writer never emits.
     #[cfg(feature = "cli")]
     fn write_hostile_archive(path: &Path, entry: impl FnOnce(&mut tar::Builder<Vec<u8>>)) {
         let mut builder = tar::Builder::new(Vec::new());
@@ -1154,7 +1154,7 @@ mod tests {
         let dir = scratch_dir("hostile-rid");
         let path = dir.join("archive.tar.zst");
 
-        // The archive is built by hand, because this tool never writes such an id, so the
+        // The archive is built manually, because this tool never writes such an id, so the
         // refusal must happen on read
         let mut json = serde_json::to_value(manifest()).expect("a manifest serialises");
         json["repos"] = serde_json::json!([{
