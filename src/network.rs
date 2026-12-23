@@ -153,6 +153,11 @@ impl Fetched {
         self.owed.get(rid).is_some_and(BTreeSet::is_empty)
     }
 
+    /// Whether at least one node answered about at least one repository.
+    pub fn has_any_answer(&self) -> bool {
+        !self.answered.is_empty()
+    }
+
     /// Whether no node was asked about a repository, because none the config names may hear of it.
     pub fn is_withheld(&self, rid: &str) -> bool {
         self.withheld.contains(rid)

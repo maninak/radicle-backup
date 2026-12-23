@@ -364,6 +364,11 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
             unsaid: &warnings,
             opens: Opens::with(&encryption, &seal),
             is_move: matches!(purpose, Purpose::Move | Purpose::MoveKeepingSource),
+            is_plain_run: args.output.is_none()
+                && !args.stdout
+                && !args.plaintext
+                && args.recipient.is_empty()
+                && args.tier != crate::cli::TierArg::Full,
             sight,
             is_node_left_down: node.is_left_down,
         },
@@ -846,13 +851,15 @@ struct Closing<'a> {
     unsaid: &'a [String],
     opens: Opens<'a>,
     is_move: bool,
+    /// Whether a bare `rad backup` would write to the same place and open the same way.
+    is_plain_run: bool,
     sight: inventory::PrivateSight,
     is_node_left_down: bool,
 }
 
 impl Closing<'_> {
-    /// The mark and what follows the alias. Only a run that exits 0 with nothing below for the
-    /// user to act on gets the check mark.
+    /// The mark and what follows the alias. Only a run that exits 0, saved all it was
+    /// asked to and has no late warning gets the check mark.
     fn line(&self, archived: usize, stranded: usize) -> (Mark, String) {
         let failed = self.failures.len();
         if failed > 0 {
@@ -942,11 +949,22 @@ fn report(
                 "private repositories are"
             )
         ));
-        term.detail(match stranded {
-            1 => "to include it, run:",
-            _ => "to include them, run:",
-        });
-        term.command(&crate::cmd::rad_backup_command(ctx, "--repos private"));
+        let to_include = match stranded {
+            1 => "to include it, run",
+            _ => "to include them, run",
+        };
+        // A selection replaces the one before it, so one of seeded repositories has to widen
+        // to `all`, or the next archive would lack what this one holds
+        let wider = match manifest.repo_selection {
+            RepoSelection::Seeded => "--repos all",
+            _ => "--repos private",
+        };
+        if closing.is_plain_run || closing.is_move {
+            term.detail(&format!("{to_include}:"));
+            term.command(&crate::cmd::rad_backup_command(ctx, wider));
+        } else {
+            term.detail(&format!("{to_include} this again with {wider}"));
+        }
     }
     if !closing.unsaid.is_empty() || !manifest.identity.key_is_encrypted {
         term.blank();
@@ -960,11 +978,14 @@ fn report(
     }
     if let (Some(path), false) = (path, closing.is_move) {
         term.blank();
-        term.hint("to check the archive, run:");
-        term.passing_command(&format!(
-            "rad backup verify {}",
-            term::shell_word(&path.display().to_string())
-        ));
+        let archive = term::shell_word(&path.display().to_string());
+        if let Opens::Keys(_) = closing.opens {
+            term.hint("to check the archive, run this with your private key file as KEYFILE:");
+            term.passing_command(&format!("rad backup verify --identity KEYFILE {archive}"));
+        } else {
+            term.hint("to check the archive, run:");
+            term.passing_command(&format!("rad backup verify {archive}"));
+        }
     }
     Ok(())
 }

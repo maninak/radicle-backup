@@ -303,23 +303,39 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
     // to check. It runs even when the report could not be printed.
     rebuild_caches(ctx, &restored.repos, plans.fetched.passphrase.clone());
     let reported = reported?;
-    if reported.can_start && !ctx.global.json {
-        say_how_to_start(ctx);
+    if let (Some(first), false) = (reported.before_start, ctx.global.json) {
+        say_how_to_start(ctx, first);
     }
     Ok(reported.exit)
+}
+
+/// Something to do before the node starts, and the command for it when no earlier line has it.
+struct Step {
+    what: &'static str,
+    command: Option<String>,
 }
 
 /// What is left to do once the report is printed.
 struct Reported {
     exit: std::process::ExitCode,
-    /// Whether nothing speaks against starting the node
-    can_start: bool,
+    /// What the user still has to do before the node starts, in order. `None`
+    /// when the node must not start yet.
+    before_start: Option<Vec<Step>>,
 }
 
-/// The last lines of a restore whose node can start.
-fn say_how_to_start(ctx: &Ctx) {
+/// The last lines of a restore whose node can start, once the steps in `first` are done.
+fn say_how_to_start(ctx: &Ctx, first: Vec<Step>) {
     ctx.term.blank();
-    ctx.term.detail("to start your node, run:");
+    for step in &first {
+        ctx.term.detail(step.what);
+        if let Some(command) = &step.command {
+            ctx.term.command(command);
+        }
+    }
+    ctx.term.detail(match first.is_empty() {
+        true => "to start your node, run:",
+        false => "then, to start your node, run:",
+    });
     ctx.term
         .command(&crate::cmd::rad_command(ctx, "node start"));
 }
@@ -1621,6 +1637,16 @@ impl PoliciesLost {
     fn is_any(&self) -> bool {
         !matches!(self, Self::These(lost) if lost.is_empty())
     }
+
+    /// Whether a lost policy may seed a repository without this identity's own work.
+    fn may_hold_a_followed_scope(&self) -> bool {
+        match self {
+            Self::These(lost) => (lost.iter()).any(|policy| {
+                policy.args[0] == "seed" && policy.args.iter().any(|a| a == "followed")
+            }),
+            Self::Unknown => true,
+        }
+    }
 }
 
 /// Re-applies seeding and following through `rad`, for a Radicle whose schema has moved on or
@@ -1965,10 +1991,32 @@ fn report(
         policies_lost,
         policies.is_ok(),
     );
+    let can_start =
+        matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_)) && policies.is_ok();
+    let mut first = Vec::new();
+    if policies_lost.is_any() {
+        first.push(Step {
+            what: "first put the policies above back",
+            command: None,
+        });
+    }
+    // A seed put back later is not among the downloads, which the installed policies tell
+    if policies_lost.may_hold_a_followed_scope() {
+        let follow = format!("follow {}", manifest.identity.node_id);
+        first.push(Step {
+            what: "if you wrote in a repository they seed that is not in this home, run:",
+            command: Some(crate::cmd::rad_command(ctx, &follow)),
+        });
+    }
+    if !to_download.is_empty() {
+        first.push(Step {
+            what: "run the `rad follow` command above if you wrote in a repository listed there",
+            command: None,
+        });
+    }
     let reported = Reported {
         exit: outcome.exit_code(),
-        can_start: matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_))
-            && policies.is_ok(),
+        before_start: can_start.then_some(first),
     };
 
     if ctx.global.json {
@@ -2243,7 +2291,7 @@ impl Names<'_> {
             .flat_map(|rid| plans.fetched.unasked_about(rid))
             .collect();
         if !others.is_empty() {
-            term.hint(&format!(
+            term.detail(&format!(
                 "these announce your repositories and were not asked, because your config does not \
                  name them: {}",
                 term::shortlist(&others)
@@ -2454,7 +2502,16 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
     }
     say(
         pick(&|rid| {
+            fetched.has_an_answer(rid)
+                && !fetched.is_answered(rid)
+                && fetched.contacted_and_silent_about(rid).next().is_none()
+        }),
+        &|them| format!("not every node in your config was asked about {them}"),
+    );
+    say(
+        pick(&|rid| {
             !fetched.is_withheld(rid)
+                && !fetched.has_an_answer(rid)
                 && fetched.times_fetched(rid) == 0
                 && !is_unheard(rid)
                 && fetched.failed_about(rid).is_empty()
@@ -2549,21 +2606,23 @@ fn report_how_to_check(
     const README: &str = "see \"Checking a repository yourself\" in the README";
     if !unanswered.is_empty() {
         let first = match (fetched.get_rad, &fetched.stopped) {
-            (Some(get_rad), _) => get_rad,
+            (Some(get_rad), _) => format!("{get_rad} and "),
             (None, Some(why)) => {
                 term.detail(&format!("the comparison stopped early: {why}"));
-                "fix that"
+                "fix that and ".to_string()
             }
-            (None, None) => "connect to the internet",
+            // An answer about any repository shows that the network works
+            (None, None) if fetched.has_any_answer() => String::new(),
+            (None, None) => "connect to the internet and ".to_string(),
         };
         let them = which(&unanswered);
         match again {
             Some(command) => {
-                term.detail(&format!("to check {them}, {first} and run:"));
+                term.detail(&format!("to check {them}, {first}run:"));
                 term.command(command);
             }
             None => term.detail(&format!(
-                "to check {them}, {first} and run this restore again {}",
+                "to check {them}, {first}run this restore again {}",
                 match plans.wanted {
                     NetworkCheck::Wanted => "with --force",
                     NetworkCheck::Declined => "with --force and without --no-sync",

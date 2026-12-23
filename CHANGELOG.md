@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - `restore` now gets your work from the network before it writes to your home, and installs the network's copy of a repository when that one is newer ([details](./README.md#diverged-history-and-what-this-does-about-it)). It used to install the archive's copy and warn afterwards, and starting the node on that copy could split your history for good.
-- `restore` now exits `0` only when every node it had to ask gave an answer about every repository. Otherwise it exits `3`, names the repository and the node, and does not tell you to start the node. It used to say that no other node reported work missing from the archive, even with no node reachable.
+- `restore` now exits `0` only when every node it had to ask gave an answer about every repository. Otherwise it exits `3`, names the repository and any node that gave no answer about it when others did, and does not tell you to start the node. It used to say that no other node reported work missing from the archive, even with no node reachable.
 - `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. It lists the other nodes that announce your repositories, and exits `3` when yours handed over only older copies, or none while another node announces the repository.
 - `restore` and `backup` now open their closing report with `!` or `✗` when they exit `3`. They used to open with `✓`.
 - `restore` now prints one line per repository with what the network answered, then groups them by what you have to do. For those left unchecked it says not to start the node yet, quotes what `rad` said and prints the command that checks them ([details](./README.md#checking-a-repository-yourself)). It used to end by telling you to start the node.
@@ -36,7 +36,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `backup --stop-node` now exits `3` when the node did not start again, and prints the command that starts it. It used to exit `0`.
 - `backup --stop-node` now refuses, with exit code `4`, when your key has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at. It used to stop the node, which then stayed down unless a service started it.
 - `backup` now names the repositories it could not save and quotes the reason, below the path of the archive. It used to print them between its other messages.
-- `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure quotes the reason.
+- `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure quotes the reason, and `-v` shows every message when nodes failed for different reasons.
 - `restore` now lists each policy it could not restore as the command that restores it.
 - `doctor` now opens its summary with the mark of the worst result. The summary used to have no mark.
 - `verify` now says that an archive is intact, and names the repositories that are missing from it, in `repositoriesMissing` with `--json`. It used to say that such an archive is complete.

@@ -106,8 +106,10 @@ pub fn restore(ctx: &Ctx, alias: Option<&str>) -> Result<()> {
 
     ctx.term
         .ok(&format!("wrote the key into {}", home.keys_dir().display()));
-    ctx.term
-        .hint("your key and alias are restored. Run `rad node start` to reconnect to the network");
+    ctx.term.hint(&format!(
+        "your key and alias are restored. Run `{}` to reconnect to the network",
+        crate::cmd::rad_command(ctx, "node start")
+    ));
     ctx.term
         .detail("to get your repositories back, run `rad clone <rid>` for each one");
     ctx.term.detail(

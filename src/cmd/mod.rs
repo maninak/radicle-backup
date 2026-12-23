@@ -487,10 +487,16 @@ impl Drop for Scratch {
     }
 }
 
-/// A `rad` command to print. It names a home that `--home` chose, because without it `rad`
-/// would work on the default one.
+/// The home that a printed command has to name, because `--home` or `RAD_HOME` chose it. In a
+/// shell without that variable the command would work on the default home.
+fn chosen_home_from_env(ctx: &Ctx) -> Option<&std::path::Path> {
+    let is_chosen = ctx.global.home.is_some() || std::env::var_os("RAD_HOME").is_some();
+    is_chosen.then(|| ctx.home.path())
+}
+
+/// A `rad` command to print, naming a home that `--home` or `RAD_HOME` chose.
 pub fn rad_command(ctx: &Ctx, rest: &str) -> String {
-    match &ctx.global.home {
+    match chosen_home_from_env(ctx) {
         Some(home) => format!(
             "RAD_HOME={} rad {rest}",
             crate::term::shell_quoted(&home.display().to_string())
@@ -499,9 +505,9 @@ pub fn rad_command(ctx: &Ctx, rest: &str) -> String {
     }
 }
 
-/// A command of this program to print, naming a home that `--home` chose.
+/// A command of this program to print, naming a home that `--home` or `RAD_HOME` chose.
 pub fn rad_backup_command(ctx: &Ctx, rest: &str) -> String {
-    match &ctx.global.home {
+    match chosen_home_from_env(ctx) {
         Some(home) => format!(
             "rad backup {rest} --home {}",
             crate::term::shell_word(&home.display().to_string())

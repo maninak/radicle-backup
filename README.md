@@ -260,7 +260,7 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 
 ✓ restored alice into ~/.radicle
   repositories: 2
-  policies: seed 2 repositories, follow 3 nodes
+  policies: seed 16 repositories, follow 3 nodes
 
 ✓ no copy from the nodes in your config has work of yours missing from 2 restored repositories:
     example-app
@@ -312,16 +312,16 @@ When `restore` lists a repository to check, do not start the node, write in the 
 ```
 ! restored alice into ~/.radicle. Check 1 repository before you start your node.
   repositories: 2
-  policies: seed 2 repositories, follow 3 nodes
+  policies: seed 16 repositories, follow 3 nodes
 
 ! 1 repository could not be compared with the network. Do not start your node or write in it yet:
     example-tool  rad:z<rid>
       rad: ✗ Error: timed out reading from control socket
-  no answer about this repository from:
+  no answer about example-tool from:
     z6Mk<nid>
   starting your node could split your history for good, if another node has newer work of yours
   there is nothing to check if you wrote nothing in it since 2026-08-14 and ran no other node with this key
-  to check it, connect to the internet and run:
+  to check it, run:
     rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age --force
   if a node still gives no answer, see "Checking a repository yourself" in the README
 ```

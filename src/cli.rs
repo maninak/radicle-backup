@@ -106,11 +106,44 @@ pub fn restore_again_from_env(
     global: &Global,
     home: &std::path::Path,
 ) -> Option<String> {
-    let argv = invocation_as_called(std::env::args_os()).argv;
-    let words = argv.into_iter().skip(1).map(|word| word.into_string().ok());
-    let words: Vec<String> = words.collect::<Option<_>>()?;
+    let words = own_words_from_env()?;
     let is_home_from_env = global.home.is_none() && std::env::var_os("RAD_HOME").is_some();
     restore_again(args, words, is_home_from_env.then_some(home))
+}
+
+/// The `verify` this process runs, as a command that also tests a restore of `archive`.
+pub fn verify_deep_from_env(args: &Verify, archive: &std::path::Path) -> Option<String> {
+    let mut words = own_words_from_env()?;
+    if words.iter().any(|word| names_a_pipe(word))
+        || words.first().is_none_or(|word| word != "verify")
+    {
+        return None;
+    }
+    words.insert(1, "--deep".to_string());
+    if args.target.archive.is_none() {
+        words.push(archive.to_str()?.to_string());
+    }
+    Some(as_a_command(&words))
+}
+
+fn own_words_from_env() -> Option<Vec<String>> {
+    let argv = invocation_as_called(std::env::args_os()).argv;
+    let words = argv.into_iter().skip(1).map(|word| word.into_string().ok());
+    words.collect()
+}
+
+/// Whether an argument names what only this process can read, so no later run can repeat it.
+fn names_a_pipe(word: &str) -> bool {
+    let path = word.split_once('=').map_or(word, |(_, path)| path);
+    path == "-" || path.starts_with("/dev/") || path.starts_with("/proc/")
+}
+
+fn as_a_command(words: &[String]) -> String {
+    let words: Vec<String> = words
+        .iter()
+        .map(|word| crate::term::shell_word(word))
+        .collect();
+    format!("rad backup {}", words.join(" "))
 }
 
 fn restore_again(
@@ -118,11 +151,7 @@ fn restore_again(
     words: Vec<String>,
     home: Option<&std::path::Path>,
 ) -> Option<String> {
-    let names_a_pipe = |word: &String| {
-        let path = word.split_once('=').map_or(word.as_str(), |(_, path)| path);
-        path == "-" || path.starts_with("/dev/") || path.starts_with("/proc/")
-    };
-    if args.words || words.iter().any(names_a_pipe) {
+    if args.words || words.iter().any(|word| names_a_pipe(word)) {
         return None;
     }
     let options_end = words
@@ -142,11 +171,7 @@ fn restore_again(
         again.push("--force".to_string());
     }
     again.extend_from_slice(operands);
-    let words: Vec<String> = again
-        .iter()
-        .map(|word| crate::term::shell_word(word))
-        .collect();
-    Some(format!("rad backup {}", words.join(" ")))
+    Some(as_a_command(&again))
 }
 
 /// A command line, and the name to show it under.

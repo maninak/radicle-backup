@@ -82,7 +82,12 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
         }))?;
     } else {
         let term = &ctx.term;
-        for (_, name, passed) in &report.checks {
+        // What every archive is checked for comes first, as without --deep
+        let (always, deep): (Vec<_>, Vec<_>) = report
+            .checks
+            .iter()
+            .partition(|(id, ..)| matches!(id, CheckId::Files | CheckId::PrivateKeyPresent));
+        for (_, name, passed) in always.into_iter().chain(deep) {
             if *passed {
                 term.ok(name);
             } else {
@@ -126,11 +131,14 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
             );
             term.path(mark, &report.archive);
             if !args.deep {
-                term.hint("to also test a restore into a temporary directory, run:");
-                term.passing_command(&format!(
-                    "rad backup verify --deep {}",
-                    term::shell_word(&report.archive.display().to_string())
-                ));
+                let to_test = "to also test a restore into a temporary directory, run";
+                match crate::cli::verify_deep_from_env(args, &report.archive) {
+                    Some(command) => {
+                        term.hint(&format!("{to_test}:"));
+                        term.passing_command(&command);
+                    }
+                    None => term.hint(&format!("{to_test} this again with --deep")),
+                }
             }
         } else {
             term.closing(
