@@ -287,7 +287,14 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
             ctx.term.warn(&format!(
                 "the archived policies.json could not be read: {e}"
             ));
-            PoliciesLost::Unknown
+            match only_in_json {
+                true => PoliciesLost::Unknown,
+                false => {
+                    ctx.term
+                        .detail("the archive's policy database was copied instead");
+                    PoliciesLost::These(Vec::new())
+                }
+            }
         }
     };
     if replays {
@@ -470,39 +477,38 @@ fn describes_this_key(did: &str, claimed_did: &str, claimed_node_id: &str) -> Re
     Ok(())
 }
 
-/// The DID of the key at `path`, when a readable one is there.
-fn read_did_at(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    crate::key::Identity::parse(&text).ok().map(|id| id.did())
+/// What a restore does with the private key the home already has.
+enum KeyHere {
+    Absent,
+    /// It is the archive's identity and stays as it is, because the user may have changed its
+    /// passphrase since the backup
+    Kept,
+    /// Not the archive's, as far as anything shows. `None` when it could not be read.
+    Displaced(Option<Identity>),
 }
 
-/// Moves a private key that is not the archive's aside, once the user confirms, and leaves a
-/// note beside it saying what it is.
+/// Tells whose key the home has, and asks before one that is not the archive's is replaced.
 ///
-/// Fails closed. A home whose public key is missing or unreadable cannot be shown to hold the
-/// archive's identity, so its key is treated as a different one.
-fn retire_any_displaced_key(ctx: &Ctx, staging: &Path) -> Result<()> {
+/// The private key file answers, never the public one beside it, because the two can be from
+/// different pairs. One that cannot be read is treated as a different key.
+fn settle_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<KeyHere> {
     let existing = ctx.home.secret_key();
-    if !existing.exists() {
-        return Ok(());
+    // Not `exists`, which answers `false` for a file that may not be looked at
+    match std::fs::metadata(&existing) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(KeyHere::Absent),
+        Err(e) => return Err(Error::io(&existing, e)),
     }
-
-    let here = read_did_at(&ctx.home.public_key());
-    let incoming = read_did_at(&staging.join("keys/radicle.pub"));
-    // Equal DIDs prove the archive includes the key already here, so nothing is displaced, and
-    // retiring it would file a fresh copy of the key on every restore
-    if let (Some(here), Some(incoming)) = (&here, &incoming)
-        && here == incoming
-    {
-        return Ok(());
-    }
-
-    match (&here, &incoming) {
-        (Some(here), Some(incoming)) => ctx.term.warn(&format!(
-            "{} holds {here}, and this archive holds {incoming}",
-            ctx.home.path().display()
+    let here = SecretKey::read(&existing).and_then(|key| key.identity());
+    let incoming = Identity::read(staging.join("keys/radicle.pub"))?.did();
+    match &here {
+        Ok(here) if here.did() == incoming => return Ok(KeyHere::Kept),
+        Ok(here) => ctx.term.warn(&format!(
+            "{} holds {}, and this archive holds {incoming}",
+            ctx.home.path().display(),
+            here.did()
         )),
-        _ => ctx.term.warn(&format!(
+        Err(_) => ctx.term.warn(&format!(
             "{} holds a key that could not be read, so it may not be the one in this archive",
             ctx.home.path().display()
         )),
@@ -516,14 +522,65 @@ fn retire_any_displaced_key(ctx: &Ctx, staging: &Path) -> Result<()> {
             "restore into a different --home, or pass --yes if replacing it is the intent",
         ));
     }
+    Ok(KeyHere::Displaced(here.ok()))
+}
 
+/// Leaves the home's own key in place, readable by its owner alone, and says so when its file is
+/// not the archive's.
+fn keep_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<()> {
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .map(Zeroizing::new)
+            .map_err(|e| Error::io(path, e))
+    };
+    let existing = ctx.home.secret_key();
+    // The mode of a file behind a link is up to whoever put the link there
+    if !existing.is_symlink()
+        && let Err(e) = crate::perms::set_mode(&existing, crate::perms::MODE_SECRET)
+    {
+        ctx.term.warn(&format!(
+            "the key could not be made readable by you alone: {e}"
+        ));
+    }
+    if *read(&existing)? == *read(&staging.join("keys/radicle"))? {
+        return Ok(());
+    }
+    let is_encrypted = SecretKey::read(&existing)?.protection().is_encrypted();
+    ctx.term.step(match is_encrypted {
+        true => {
+            "kept the key already in this home, so its passphrase is the one it had before this \
+             restore"
+        }
+        false => "kept the key already in this home, which has no passphrase",
+    });
+    // Nothing here tells a passphrase the user knows from a forgotten one or a damaged file
+    if is_encrypted {
+        ctx.term.hint(&format!(
+            "if that passphrase does not open it, move {} out of the home and restore again with \
+             --force",
+            existing.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Moves a private key that is not the archive's aside, and leaves a note beside it saying what
+/// it is. `here` is its identity, when it could be read.
+fn retire_the_displaced_key(ctx: &Ctx, here: Option<&Identity>) -> Result<()> {
+    let existing = ctx.home.secret_key();
     let to = crate::cmd::migrate::retired_path(&ctx.home.keys_dir());
     std::fs::rename(&existing, &to).map_err(|e| Error::io(&existing, e))?;
+    // Said before anything else can fail
+    ctx.term
+        .step(&format!("kept the replaced key as {}", to.display()));
     // The public half goes with it. Without it the retired file is a private key nobody can
-    // identify, and `install` overwrites keys/radicle.pub moments later.
+    // identify, and `install` overwrites keys/radicle.pub moments later. The half of another key
+    // stays behind, because under the retired name it would vouch for the wrong one.
     let public = ctx.home.public_key();
+    let is_its_half = here
+        .is_none_or(|here| Identity::read(&public).is_ok_and(|beside| beside.did() == here.did()));
     let mut kept = None;
-    if public.exists() {
+    if public.exists() && is_its_half {
         // `.pub` is appended, never set with `with_extension`, which turns `radicle.retired`
         // into `radicle.pub` and `radicle.retired.2` into the first retirement's public half
         let mut public_to = to.as_os_str().to_os_string();
@@ -537,10 +594,12 @@ fn retire_any_displaced_key(ctx: &Ctx, staging: &Path) -> Result<()> {
             )),
         }
     }
-    write_displaced_note(ctx, &to, here.as_deref(), kept.as_deref())?;
-    ctx.term
-        .step(&format!("kept the replaced key as {}", to.display()));
-    Ok(())
+    write_displaced_note(
+        ctx,
+        &to,
+        here.map(Identity::did).as_deref(),
+        kept.as_deref(),
+    )
 }
 
 /// Appends a note to `keys/DISPLACED.txt` saying what the displaced key beside it is.
@@ -556,21 +615,31 @@ fn write_displaced_note(
         .unwrap_or_default();
     // The public half is named only when it exists, because a missing file sends the reader
     // hunting, and `ssh-keygen -y` re-derives it from the private key anyway
-    let half = match public.and_then(Path::file_name) {
-        Some(name) => format!(", and its public half as {}", name.to_string_lossy()),
-        None => String::new(),
+    let half = match (public.and_then(Path::file_name), former_did) {
+        (Some(name), Some(_)) => format!(", and its public half as {}", name.to_string_lossy()),
+        (Some(name), None) => format!(
+            ", and the public key file that was with it as {}",
+            name.to_string_lossy()
+        ),
+        (None, _) => String::new(),
+    };
+    let (it_was, it_works) = match former_did {
+        Some(did) => (did, "It still works. Put it back only"),
+        None => (
+            "a key this tool could not read, so it may be damaged",
+            "If it still works, put it back only",
+        ),
     };
     let note = format!(
-        "A restore on {} put another identity into {}.\n\
+        "A restore on {} replaced the key in {}.\n\
          \n\
          The key that used to be at keys/radicle is now beside this note as {name}{half}.\n\
-         It was {}.\n\
+         It was {it_was}.\n\
          \n\
-         It still works. Put it back only into a home of its own, and never start a node with\n\
+         {it_works} into a home of its own, and never start a node with\n\
          it while another machine is running one under the same peer id.\n",
         crate::cmd::rfc3339_stamp(jiff::Timestamp::now()),
         ctx.home.path().display(),
-        former_did.unwrap_or("an identity this tool could not read"),
     );
     let path = ctx.home.keys_dir().join("DISPLACED.txt");
     // The note appends, because `retired_path` never reuses a freed name. A second
@@ -617,6 +686,8 @@ fn install(
     listed: Option<&Policies>,
 ) -> Result<Vec<PathBuf>> {
     let home = &ctx.home;
+    // Asked before the checks below, because a question can wait for long
+    let key_here = settle_the_key_already_here(ctx, staging)?;
     // Asked again after the unpack, which takes long enough for a node to start. A node
     // writing to the home while its databases are copied over corrupts both.
     refuse_a_link_that_appeared_mid_restore(home, settled)?;
@@ -673,8 +744,15 @@ fn install(
 
     say_what_was_kept(&ctx.term, &kept);
 
-    retire_any_displaced_key(ctx, staging)?;
-    copy_secret(&staging.join("keys/radicle"), &home.secret_key())?;
+    // The old key moves only now, because a failure above promises that nothing was installed
+    match key_here {
+        KeyHere::Kept => keep_the_key_already_here(ctx, staging)?,
+        KeyHere::Displaced(here) => {
+            retire_the_displaced_key(ctx, here.as_ref())?;
+            copy_secret(&staging.join("keys/radicle"), &home.secret_key())?;
+        }
+        KeyHere::Absent => copy_secret(&staging.join("keys/radicle"), &home.secret_key())?,
+    }
     copy_doc(&staging.join("keys/radicle.pub"), &home.public_key())?;
     copy_doc(&staging.join("config.json"), &home.config())?;
     match policies {
@@ -932,8 +1010,16 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
         recache(Cached::Issues, "<rid>"),
         recache(Cached::Patches, "<rid>")
     );
-    let is_key_locked = passphrase.is_none()
-        && SecretKey::read(ctx.home.secret_key()).is_ok_and(|key| key.protection().is_encrypted());
+    // The one typed opens the archive's key, and the home may have kept its own under another
+    let locked = SecretKey::read(ctx.home.secret_key())
+        .ok()
+        .filter(|key| key.protection().is_encrypted());
+    let opens = |given: &Zeroizing<String>| {
+        (locked.as_ref()).is_none_or(|key| key.seed(Some(given)).is_ok())
+    };
+    let passphrase = passphrase.filter(opens);
+    let is_key_locked = passphrase.is_none() && locked.is_some();
+    let is_env_wrong = crypt::key_passphrase_from_env().is_some_and(|given| !opens(&given));
     let rad = Rad::unlocked(ctx.home.path(), passphrase);
     if !rad.is_available() {
         ctx.term.warn(&format!(
@@ -971,7 +1057,12 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
     }
     if !failed.is_empty() {
         ctx.term.warn("some issues or patches will not show yet");
-        if is_key_locked {
+        if is_env_wrong {
+            ctx.term.detail(
+                "RAD_PASSPHRASE does not open the key in this home. Set the right one before you \
+                 retry",
+            );
+        } else if is_key_locked {
             ctx.term.detail(
                 "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none runs",
             );
@@ -1918,7 +2009,12 @@ fn report_lost_policies(ctx: &Ctx, lost: &PoliciesLost) {
         PoliciesLost::Unknown => {
             term.blank();
             term.warn("the policies were not restored. Put them back before you start the node");
-            term.detail("see step 2 of the RESTORE.md inside the archive");
+            term.detail(&format!(
+                "set them again with `{}`, `{}` and `{}`",
+                rad_command(ctx, "seed"),
+                rad_command(ctx, "follow"),
+                rad_command(ctx, "block")
+            ));
             return;
         }
     };
@@ -2169,6 +2265,12 @@ fn report(
     let can_start =
         matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_)) && policies.is_ok();
     let mut first = Vec::new();
+    if matches!(policies_lost, PoliciesLost::Unknown) {
+        first.push(Step {
+            what: "first set your policies again, as shown above",
+            command: None,
+        });
+    }
     if policies_lost.has_a_command() {
         first.push(Step {
             what: "first put the policies above back",

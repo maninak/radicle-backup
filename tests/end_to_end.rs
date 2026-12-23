@@ -830,6 +830,53 @@ fn a_restore_takes_the_networks_newer_copy_and_keeps_what_only_the_archive_holds
     assert_success(&ran, "a restore of a key without a passphrase");
 }
 
+/// The database was copied, so nothing is missing.
+#[test]
+#[cfg(unix)]
+fn a_replay_that_cannot_read_its_list_does_not_call_the_copied_policies_lost() {
+    let fixture = Fixture::create("policies-replay-damaged");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = planted_backup(&fixture, |extracted| {
+        let damaged = b"{";
+        std::fs::write(extracted.join("policies.json"), damaged).expect("it is writable");
+        rewrite_manifest_entry(extracted, "policies.json", damaged);
+    });
+    let home = fixture.path("restored");
+    let mut command = network.command(&archive, &home);
+    let ran = command.arg("--replay-policies").output();
+    let ran = ran.expect("rad-backup runs");
+    assert_success(&ran, "a restore that copied the policy database");
+    assert!(home.join("node/policies.db").is_file());
+    let said = stderr(&ran);
+    assert!(said.contains("policies.json could not be read"), "{said}");
+}
+
+/// Nothing else is left to do, so without this step the closing lines go straight to the node.
+#[test]
+#[cfg(unix)]
+fn the_steps_to_the_node_begin_with_policies_that_could_not_be_read() {
+    let fixture = Fixture::create("policies-json-damaged");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = planted_backup(&fixture, |extracted| {
+        edit_manifest(extracted, |manifest| {
+            let entries = manifest["entries"].as_array_mut().expect("it lists files");
+            entries.retain(|entry| entry["path"] != "node/policies.db");
+        });
+        std::fs::remove_file(extracted.join("node/policies.db")).expect("it is removable");
+        let damaged = b"{";
+        std::fs::write(extracted.join("policies.json"), damaged).expect("it is writable");
+        rewrite_manifest_entry(extracted, "policies.json", damaged);
+    });
+    let ran = network.restore(&archive, &fixture.path("restored"));
+    assert_checks_failed(&ran, "a restore without its policies");
+    let said = stderr(&ran);
+    let step = said.find("first set your policies again").expect(&said);
+    let start = said.find("rad node start").expect(&said);
+    assert!(step < start, "{said}");
+}
+
 /// Copies the fixture's repository in `storage` under an id that comes before its own.
 #[cfg(unix)]
 fn copy_repository(storage: &Path) {
@@ -3777,6 +3824,7 @@ fn restoring_over_another_identity_keeps_the_key_it_displaces() {
     let note =
         std::fs::read_to_string(occupied.join("keys/DISPLACED.txt")).expect("the note is readable");
     assert!(note.contains("radicle.retired.pub"), "{note}");
+    assert!(!note.contains("It still works"), "{note}");
 
     // The restore succeeded, so the exit above is no refusal reported as success
     assert_eq!(
@@ -3787,6 +3835,194 @@ fn restoring_over_another_identity_keeps_the_key_it_displaces() {
         std::fs::read(occupied.join("keys/radicle.pub")).expect("the restored half is readable"),
         std::fs::read(fixture.home().join("keys/radicle.pub")).expect("the archived half reads")
     );
+}
+
+/// Restores an identity archive over a home of the same identity whose private key file holds
+/// `here`, and returns the run and the home.
+#[cfg(unix)]
+fn restore_over_the_key(fixture: &Fixture, here: &[u8], extra: &[&str]) -> (Output, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let backups = fixture.path("backups");
+    let output = backups.to_string_lossy().into_owned();
+    let ran = fixture.run(
+        &["--tier", "identity", "--output", &output, "--yes"],
+        &fixture.home(),
+    );
+    assert_success(&ran, "taking an identity archive");
+    let home = fixture.path("changed");
+    std::fs::create_dir_all(home.join("keys")).expect("the home is creatable");
+    std::fs::write(home.join("keys/radicle"), here).expect("the key is writable");
+    let mode = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(home.join("keys/radicle"), mode).expect("it is ours");
+    std::fs::copy(
+        fixture.home().join("keys/radicle.pub"),
+        home.join("keys/radicle.pub"),
+    )
+    .expect("the public half is copyable");
+    let archive = only_archive(&backups).to_string_lossy().into_owned();
+    let args = [&["restore", "--force", &archive], extra].concat();
+    (fixture.run(&args, &home), home)
+}
+
+/// The key file of the identity `seed` makes, under `passphrase`.
+#[cfg(unix)]
+fn key_file(seed: u8, passphrase: Option<&str>) -> Vec<u8> {
+    let passphrase = passphrase.map(|given| zeroize::Zeroizing::new(given.to_string()));
+    let seed = zeroize::Zeroizing::new([seed; 32]);
+    radicle_backup::key::openssh_from_seed(&seed, passphrase.as_ref())
+        .expect("it encodes")
+        .as_bytes()
+        .to_vec()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_forced_restore_leaves_a_key_whose_passphrase_changed_as_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::create("key-changed");
+    let mine = key_file(0, Some("a newer passphrase"));
+    let (ran, home) = restore_over_the_key(&fixture, &mine, &[]);
+    assert_success(&ran, "restoring over the same identity");
+    let left = std::fs::read(home.join("keys/radicle")).expect("the key is readable");
+    assert!(left == mine, "the key was replaced: {}", stderr(&ran));
+    let kept = std::fs::metadata(home.join("keys/radicle")).expect("it is there");
+    assert_eq!(kept.permissions().mode() & 0o777, 0o600);
+    assert!(!home.join("keys/radicle.retired").exists());
+    assert!(
+        stderr(&ran).contains("kept the key already in this home"),
+        "{}",
+        stderr(&ran)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_forced_restore_leaves_the_key_as_it_is_when_the_archives_has_no_passphrase() {
+    let fixture = Fixture::create("key-in-the-clear");
+    let mine = key_file(0, Some("a newer passphrase"));
+    fixture.unlock_key();
+    let (ran, home) = restore_over_the_key(&fixture, &mine, &[]);
+    assert_success(&ran, "restoring over the same identity");
+    let left = std::fs::read(home.join("keys/radicle")).expect("the key is readable");
+    assert!(left == mine, "the key was replaced: {}", stderr(&ran));
+}
+
+/// The public key file names the archive's identity, and the private key is another one.
+#[test]
+#[cfg(unix)]
+fn a_private_key_beside_the_public_half_of_another_is_kept_when_a_restore_replaces_it() {
+    let fixture = Fixture::create("key-mismatched");
+    let stranger = key_file(7, None);
+    let (ran, home) = restore_over_the_key(&fixture, &stranger, &["--yes"]);
+    assert_success(&ran, "restoring over a mismatched pair");
+    let retired = std::fs::read(home.join("keys/radicle.retired")).unwrap_or_default();
+    assert!(retired == stranger, "the key is gone: {}", stderr(&ran));
+    let note = std::fs::read_to_string(home.join("keys/DISPLACED.txt")).expect("there is a note");
+    // The public half beside it was the archive's, so the note must not call it this key's
+    assert!(!note.contains("radicle.retired.pub"), "{note}");
+    assert!(!home.join("keys/radicle.retired.pub").exists());
+    assert_eq!(
+        std::fs::read(home.join("keys/radicle")).expect("the key is readable"),
+        std::fs::read(fixture.home().join("keys/radicle")).expect("the key is readable")
+    );
+}
+
+/// Nobody can answer, so the question refuses. Settings copied aside before it would say that
+/// others took their place.
+#[test]
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn a_restore_asks_about_another_key_before_it_touches_the_settings() {
+    let fixture = Fixture::create("key-question-first");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("occupied");
+    std::fs::create_dir_all(home.join("keys")).expect("the home is creatable");
+    std::fs::write(home.join("keys/radicle"), key_file(7, None)).expect("the key is writable");
+    std::fs::write(home.join("config.json"), "{}").expect("the config is writable");
+    let asked = fixture.command(
+        &[
+            "restore",
+            "--force",
+            "--no-sync",
+            &archive.to_string_lossy(),
+        ],
+        &home,
+    );
+    let ran = without_a_terminal(&asked).output().expect("setsid runs");
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert!(!home.join("kept-by-restore").exists(), "{}", stderr(&ran));
+    assert_eq!(
+        std::fs::read(home.join("keys/radicle")).expect("the key is readable"),
+        key_file(7, None)
+    );
+}
+
+/// `RAD_PASSPHRASE` opens the archive's key and not the home's own.
+#[test]
+#[cfg(unix)]
+fn a_kept_key_whose_passphrase_is_not_known_says_so_when_the_lists_cannot_be_rebuilt() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::create("key-kept-lists");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("changed");
+    std::fs::create_dir_all(home.join("keys")).expect("the home is creatable");
+    let mine = key_file(0, Some("a newer passphrase"));
+    std::fs::write(home.join("keys/radicle"), mine).expect("the key is writable");
+    let rad = fixture.path("bin/rad");
+    std::fs::create_dir_all(fixture.path("bin")).expect("it is creatable");
+    let script = "#!/bin/sh\n[ \"$2\" != cache ] || { echo 'wrong passphrase' >&2; exit 1; }\n";
+    std::fs::write(&rad, script).expect("the stub is writable");
+    std::fs::set_permissions(&rad, std::fs::Permissions::from_mode(0o755)).expect("it is ours");
+    let ran = fixture.run(
+        &[
+            "restore",
+            "--force",
+            "--no-sync",
+            &archive.to_string_lossy(),
+        ],
+        &home,
+    );
+    let said = stderr(&ran);
+    assert!(
+        said.contains("RAD_PASSPHRASE does not open the key in this home"),
+        "{said}"
+    );
+    assert!(!said.contains("rad auth"), "{said}");
+}
+
+/// A backup is no check, and a home with no record can be a restored one.
+#[test]
+fn doctor_still_asks_for_the_check_of_a_restore_after_a_backup_or_with_no_record() {
+    let fixture = Fixture::create("doctor-after-backup");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+    let ran = fixture.run(&["restore", "--no-sync", &archive.to_string_lossy()], &home);
+    assert_checks_failed(&ran, "a restore that compared nothing");
+    let output = fixture.path("later").to_string_lossy().into_owned();
+    let ran = fixture.run(&["--tier", "identity", "--output", &output, "--yes"], &home);
+    assert_success(&ran, "taking a backup of the restored home");
+
+    let asks_first = || {
+        let ran = fixture.run(&["doctor", "--json"], &home);
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout(&ran)).expect("the doctor report is json");
+        let checks = report["checks"].as_array().expect("it lists checks");
+        let starts: Vec<&str> = (checks.iter())
+            .filter_map(|check| check["remedy"].as_str())
+            .filter(|remedy| remedy.contains("node start"))
+            .collect();
+        assert!(!starts.is_empty(), "{report}");
+        for remedy in starts {
+            let (before, _) = remedy.split_once("node start").expect("it has it");
+            assert!(before.contains("check the restore asked for"), "{remedy}");
+        }
+    };
+    asks_first();
+    std::fs::remove_dir_all(fixture.path("state")).expect("the record is removable");
+    asks_first();
 }
 
 /// Every tier's manifest summarises the policies, and only tiers above `identity` carry them.

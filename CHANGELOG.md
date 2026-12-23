@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore --no-sync` now exits `3`, because it checks nothing. It used to exit `0`.
 - `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
 - `restore --force` now keeps the home's `config.json` and policies in `kept-by-restore` when the archive's differ. It used to overwrite them.
+- `restore --force` now leaves the key in the home as it is, with its passphrase, when the archive has the same key. It used to replace it with the archive's.
 - `restore` now lists the repositories you seed that are not in the restored home, and says how to get your own work back in them.
 - `restore` now asks for the passphrase of the Radicle key in the archive, because the comparison needs the key. After three wrong tries it stops before it installs anything. It also stops, with exit code `4`, when `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, such as under cron.
 - `restore` compares with the network only with `rad` 1.8.0 or newer. With an older one it installs the archive's copies, lists every repository for you to check and exits `3`.
@@ -74,7 +75,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
 - `--quiet` now keeps the names under a warning of `diff`, and the line that says what to do under one of `backup` or `schedule`.
 - Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`, and so are most invisible ones and those that turn the direction of text. They used to reach the terminal, which obeys them. A name is always on one line.
-- On Windows, a path in a printed command is now quoted so that cmd.exe and PowerShell both take it.
+- On Windows, a path in a printed `rad backup` command is now in double quotes, which cmd.exe and PowerShell both read.
 - `restore` now brings back policies from an archive that has them only in `policies.json`, such as one from Grove. It used to leave them out without a word.
 - `restore --replay-policies` into a new home no longer reports policies as refused when they were restored.
 - `restore --force --replay-policies` no longer deletes the policies a home already has when the archive has none to replay.

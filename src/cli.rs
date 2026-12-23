@@ -486,7 +486,7 @@ pub struct Restore {
 
     /// Restore even when the Radicle home already holds an identity, repositories, a node
     /// database or a config. What is there gets overwritten, except a repository with newer
-    /// work than the archive.
+    /// work than the archive, and the key when the archive has the same one.
     #[arg(long)]
     pub force: bool,
 

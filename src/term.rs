@@ -526,9 +526,9 @@ fn is_bare_on_windows(text: &str) -> bool {
 
 /// Double quotes, the only ones cmd.exe knows.
 ///
-/// PowerShell reads `$` and the backtick inside them, so those are escaped its way. cmd.exe then
-/// shows the escape as it is and names a file that is not there, and it replaces a `%NAME%` it
-/// knows. No spelling of those three is right in both shells.
+/// PowerShell reads `$`, the backtick and curly double quotes inside them, so those are escaped its
+/// way. cmd.exe then takes the escape as part of the name and finds no such file, and it replaces a
+/// `%NAME%` it knows. No spelling of any of those is right in both shells.
 fn windows_quoted(text: &str) -> String {
     let mut quoted = String::from("\"");
     for c in text.chars() {
