@@ -14,7 +14,7 @@ use crate::key::{Identity, SecretKey};
 use crate::manifest::RepoSelection;
 use crate::rad::Rad;
 use crate::state;
-use crate::term::{self, shell_word};
+use crate::term::{self, Mark, shell_word};
 
 /// The age in days past which a backup stops counting as one, so a timer that stopped
 /// firing shows within a month.
@@ -31,6 +31,18 @@ pub enum Verdict {
     /// A check with nothing yet to look at, such as an archive before the first backup. It
     /// stays apart from `Unknown`, so a first run does not read as a half-blind report.
     Skipped,
+}
+
+impl Verdict {
+    fn mark(self) -> Mark {
+        match self {
+            Self::Pass => Mark::Ok,
+            Self::Warn => Mark::Warn,
+            Self::Fail => Mark::Fail,
+            Self::Unknown => Mark::Unknown,
+            Self::Skipped => Mark::Step,
+        }
+    }
 }
 
 /// A check's stable id, printed as `checkId` for scripts to match on.
@@ -195,28 +207,19 @@ pub fn run(ctx: &Ctx, args: &Doctor) -> Result<std::process::ExitCode> {
         term.headline(&format!("recovery check of {}", ctx.home.path().display()));
         term.blank();
         for check in &checks {
-            let line = format!("{}: {}", check.topic, check.detail);
+            let mark = check.verdict.mark();
             match check.verdict {
-                Verdict::Pass => term.ok(&line),
-                Verdict::Warn => term.warn(&line),
-                Verdict::Fail => term.fail(&line),
-                Verdict::Unknown => term.unknown(&line),
                 Verdict::Skipped => {
-                    term.step(&format!("{}: skipped, {}", check.topic, check.detail));
+                    term.finding(mark, check.topic, &format!("skipped, {}", check.detail));
                 }
+                _ => term.finding(mark, check.topic, &check.detail),
             }
-            // The remedy goes through `detail` under anything but a Pass, so `--quiet` cannot
-            // print "you would lose this" and withhold the line that fixes it
             if let Some(remedy) = &check.remedy {
-                let line = format!("--> {remedy}");
-                match check.verdict {
-                    Verdict::Pass => term.hint(&line),
-                    _ => term.detail(&line),
-                }
+                term.remedy(mark, remedy);
             }
         }
         term.blank();
-        term.headline(&tallied.summary());
+        term.closing(tallied.mark(), &tallied.summary());
         if tallied.failed > 0 {
             term.detail(
                 "each ✗ is a way to lose your identity or your data. The line under it is the fix.",
@@ -248,6 +251,17 @@ impl Tally {
     /// answer several checks, and a nightly exit 3 there teaches people to ignore it.
     fn is_clean(&self) -> bool {
         self.failed == 0 && self.passed + self.warned > 0
+    }
+
+    /// The worst verdict in the report. A skipped check does not count, and a report that
+    /// answered nothing is no all clear.
+    fn mark(&self) -> Mark {
+        match self {
+            _ if self.failed > 0 => Mark::Fail,
+            _ if self.warned > 0 => Mark::Warn,
+            _ if self.unknown > 0 || self.passed == 0 => Mark::Unknown,
+            _ => Mark::Ok,
+        }
     }
 
     /// Names every non-empty bucket, so the line adds up to the number of checks.
@@ -1482,6 +1496,16 @@ mod tests {
             tally(6, 0, 0, 1, 0).summary(),
             "6 passed, 1 could not be checked"
         );
+    }
+
+    #[test]
+    fn the_summary_opens_with_the_worst_result_and_skipped_checks_do_not_count() {
+        assert_eq!(tally(5, 1, 1, 1, 1).mark(), Mark::Fail);
+        assert_eq!(tally(5, 1, 0, 1, 1).mark(), Mark::Warn);
+        assert_eq!(tally(5, 0, 0, 1, 1).mark(), Mark::Unknown);
+        assert_eq!(tally(5, 0, 0, 0, 1).mark(), Mark::Ok);
+        // It exits 3, because it answered nothing
+        assert_eq!(tally(0, 0, 0, 0, 3).mark(), Mark::Unknown);
     }
 
     #[test]

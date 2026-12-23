@@ -180,8 +180,8 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
                 ),
                 None => Error::refused(
                     format!("the node for {} is running", home.path().display()),
-                    "run `rad node stop`, then restore again. A running node can damage your \
-                     Radicle data during a restore",
+                    "run `rad node stop`, then restore again\n\
+                     a running node can damage your Radicle data during a restore",
                 ),
             },
         });
@@ -607,7 +607,8 @@ fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySourc
                         socket.display()
                     ),
                     "stop that node, or unset RAD_SOCKET if it belongs to another home. Then \
-                     restore again. Nothing has been written yet",
+                     restore again\n\
+                     nothing has been written yet",
                 ),
                 None => Error::refused(
                     format!(
@@ -801,10 +802,10 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
     if !failed.is_empty() {
         ctx.term.warn("some issues or patches will not show yet");
         if is_key_locked {
-            ctx.term.detail(&format!(
-                "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none \
-                 runs, then run `{home} rad auth`"
-            ));
+            ctx.term.detail(
+                "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none runs",
+            );
+            ctx.term.detail(&format!("then run `{home} rad auth`"));
         }
         for line in &failed {
             ctx.term.detail(line);
@@ -2094,8 +2095,7 @@ fn report(
     if manifest.node.was_running {
         term.blank();
         term.warn(
-            "if the machine this archive came from still runs its node, stop it before you start \
-             your node",
+            "if the machine this archive came from still runs its node, stop it before you start yours",
         );
     }
     // The step after this report starts on its own

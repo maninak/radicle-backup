@@ -10,6 +10,7 @@ use crate::crypt::{ARCHIVE_PASSPHRASE_ENV, MOVE_WORK_FACTOR};
 use crate::error::{Error, Result};
 use crate::move_code::MoveCode;
 use crate::perms::MODE_DOC;
+use crate::term::{self, Mark};
 
 /// The file name the retired key is renamed to.
 ///
@@ -118,45 +119,47 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
     // and nothing says so
     let scheduled = crate::cmd::schedule::backs_up_from_env(ctx.home.path());
     if scheduled && !args.keep_source {
-        ctx.term.hint(
-            "the backup timer on this machine has no key to back up now. Turn it off with \
-             `rad backup schedule --off`",
+        ctx.term.warn(
+            "the backup timer on this machine has no key to back up now. To turn it off, run:",
         );
+        ctx.term.command("rad backup schedule --off");
     }
 
     ctx.term.blank();
-    ctx.term.headline("on the other machine");
+    ctx.term.closing(Mark::Ok, "your identity is ready to move");
     let file_name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let restore = format!("rad backup restore {}", term::shell_word(&file_name));
     match &code {
         Some(_) => {
-            ctx.term.hint(&format!(
-                "copy {file_name} to the other machine. Then, to open it:"
-            ));
-            ctx.term.hint(match ctx.term.shows_pictures() {
-                true => "    in Grove, pick the file, then scan the QR code below or type the code",
-                false => "    in Grove, pick the file, then type the code below",
+            ctx.term
+                .next_step(&format!("copy {file_name} to the other machine"));
+            ctx.term.next_step(match ctx.term.shows_pictures() {
+                true => {
+                    "to open it there in Grove, pick the file, then scan the QR code below or \
+                     type the code"
+                }
+                false => "to open it there in Grove, pick the file, then type the code below",
             });
-            ctx.term.hint(&format!(
-                "    with rad, run `rad backup restore {file_name}` and type the code when it asks"
-            ));
+            ctx.term
+                .next_step("to open it there with rad, run this and type the code when it asks:");
         }
         None => {
-            ctx.term
-                .hint(&format!("copy {file_name} to the other machine, then run:"));
-            ctx.term
-                .hint(&format!("    rad backup restore {file_name}"));
+            ctx.term.next_step(&format!(
+                "copy {file_name} to the other machine. Then run this there:"
+            ));
         }
     }
+    ctx.term.passing_command(&restore);
     ctx.term
         .hint("the restore brings back your identity, policies and repositories");
     ctx.term.hint(
-        "it then compares them with the network and warns about any repository you should not \
+        "it compares them with the network first and warns about any repository you should not \
          write to yet",
     );
     if scheduled {
         ctx.term.hint(
-            "the archive does not include your backup timer. Run `rad backup schedule` there \
-             with the flags you used here",
+            "your backup timer is not in it. Run `rad backup schedule` there with the flags you used \
+             here",
         );
     }
 
@@ -202,7 +205,6 @@ fn commit(
         ));
     }
 
-    ctx.term.blank();
     ctx.term
         .step("checking the archive before retiring the key on this machine");
     let secret = code.map(|code| Zeroizing::new(code.as_str().to_string()));
@@ -426,12 +428,12 @@ fn confirm_retire(ctx: &Ctx, archive: &Path, is_encrypted_with_a_code: bool) -> 
     }
     let remedy = match ctx.term.is_interactive() {
         true => {
-            "run the move again when you are ready. Answer yes, or add --keep-source to keep \
-             the key on this machine"
+            "run the move again when you are ready\n\
+             answer yes, or add --keep-source to keep the key on this machine"
         }
         false => {
-            "run the move again when you are ready. Add --yes to retire the key, or \
-             --keep-source to keep it on this machine"
+            "run the move again when you are ready\n\
+             add --yes to retire the key, or --keep-source to keep it on this machine"
         }
     };
     Err(Error::refused(

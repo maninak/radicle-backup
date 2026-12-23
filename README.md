@@ -248,19 +248,29 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 · unpacking ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ✓ the archive holds alice (did:key:z6Mk<nid>)
-· asking the network for 2 repositories. This can take a while
-  connecting can take up to two minutes. Nothing is installed yet, so if you stop this restore, run it again from the start
+· comparing 2 repositories with the network
+  nothing is installed until it finishes. rad waits up to 10 minutes for each answer from a node
+  asking z6Mk<nid>
+  asking z6Mk<nid>
+  asking z6Mk<nid>
+  · example-app    fetched from 3 nodes
+  · example-tool   fetched from 2 nodes
 ✓ installed the identity into ~/.radicle
 · restoring 2 repositories
-· rebuilding the lists of issues and patches of 2 repositories
 
 ✓ restored alice into ~/.radicle
-  2 repositories, 16 seeded and 3 followed policies
-  2 repositories were compared with every copy the nodes in your config handed over. None has work of yours that is missing here
-  only the nodes in your config were asked, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen
+  repositories: 2
+  policies: seed 2 repositories, follow 3 nodes
 
-! if the machine this archive came from still runs its node, stop that node
-  start the node with `rad node start`
+✓ no copy from the nodes in your config has work of yours missing from 2 restored repositories:
+    example-app
+    example-tool
+  only the nodes in your config were asked, so a newer copy on any other node goes unseen
+
+· rebuilding the lists of issues and patches of 2 repositories
+
+  to start your node, run:
+    rad node start
 ```
 
 Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
@@ -300,14 +310,19 @@ A node accepts one connection per key. Stop the node on every other machine that
 When `restore` lists a repository to check, do not start the node, write in the repository or announce it yet:
 
 ```
-! 1 repository was not checked:
-  rad:z<rid>: no answer from z6Mk<nid>
+! restored alice into ~/.radicle. Check 1 repository before you start your node.
+  repositories: 2
+  policies: seed 2 repositories, follow 3 nodes
 
-! check the repository before you start the node, write in it or announce it
-  starting the node signs your work again in the ones below. If another node has newer work of yours, that alone splits your history for good:
-    rad:z<rid>
-  nothing is newer if, since 2026-08-14, you wrote nothing in it and no other machine of yours started its node
-  if you are not sure, connect to the internet and run this restore again with --force. It never puts an older copy over a newer one
+! 1 repository could not be compared with the network. Do not start your node or write in it yet:
+    example-tool  rad:z<rid>
+      rad: ✗ Error: timed out reading from control socket
+  no answer about this repository from:
+    z6Mk<nid>
+  starting your node could split your history for good, if another node has newer work of yours
+  there is nothing to check if you wrote nothing in it since 2026-08-14 and ran no other node with this key
+  to check it, connect to the internet and run:
+    rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age --force
   if a node still gives no answer, see "Checking a repository yourself" in the README
 ```
 
@@ -321,7 +336,7 @@ A repository you seed that is not in the archive has nothing to compare. Your no
 
 #### Checking a repository yourself
 
-When running the restore again does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. For each seed, clone the repository into a new, empty `RAD_HOME`. If a clone holds work of yours that is missing from the restored repository, do not start the node or write in that repository.
+First run the restore again with the command it printed. Its `--force` never puts an older copy over a newer one. When that does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. For each seed, clone the repository into a new, empty `RAD_HOME`. If a clone holds work of yours that is missing from the restored repository, do not start the node or write in that repository.
 
 Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone from one seed, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
 
@@ -381,11 +396,11 @@ recovery check of /home/alice/.radicle
 ! sync status: your latest changes to 1 repository have reached no other node: example-app
   --> announce them with `rad sync --announce <rid>`. Keep your backups until another node has them
 
-7 passed, 1 warning, 1 failed
+✗ 7 passed, 1 warning, 1 failed
   each ✗ is a way to lose your identity or your data. The line under it is the fix.
 ```
 
-The left of each line names what was looked at. The right says what was found. `✓` passed. `!` is a warning. `✗` is a way to lose your identity or your data. `?` could not be checked. `·` was skipped because there is nothing to check yet, such as an archive before your first backup. A `-->` line says what to do about the line above it, usually as a command to run.
+The left of each line names what was looked at. The right says what was found. `✓` passed. `!` is a warning. `✗` is a way to lose your identity or your data. `?` could not be checked. `·` was skipped because there is nothing to check yet, such as an archive before your first backup. A `-->` line says what to do about the line above it, usually as a command to run. The last line opens with the worst mark in the report.
 
 `key copies` is the only check about a machine that is not this one, and so it reports a possibility rather than a finding: this tool cannot see the other machine. `archive encryption` is the only one that opens anything, and only far enough to prove the `--identity` key on hand still unwraps the archive.
 

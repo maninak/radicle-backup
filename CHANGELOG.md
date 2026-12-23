@@ -9,12 +9,17 @@ All notable changes to this project are documented here. The format follows [Kee
 - With the backup disk mounted, run `rad backup schedule` again with your options, so that a run while that disk is not mounted fails.
 - A backup's working files are now beside the Radicle home. If that disk has little room or cannot be written to, set `RAD_BACKUP_TEMP_DIR` before you upgrade a timer.
 
+### Added
+
+- `-v` also prints what `rad` and `systemctl` say while `backup`, `restore` and `schedule` run.
+
 ### Changed
 
 - `restore` now gets your work from the network before it writes to your home, and installs the network's copy of a repository when that one is newer ([details](./README.md#diverged-history-and-what-this-does-about-it)). It used to install the archive's copy and warn afterwards, and starting the node on that copy could split your history for good.
 - `restore` now exits `0` only when every node it had to ask gave an answer about every repository. Otherwise it exits `3`, names the repository and the node, and does not tell you to start the node. It used to say that no other node reported work missing from the archive, even with no node reachable.
 - `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. It lists the other nodes that announce your repositories, and exits `3` when yours handed over only older copies, or none while another node announces the repository.
-- `restore` now says what to check before you start the node when a repository is unchecked ([details](./README.md#checking-a-repository-yourself)). It used to end by telling you to start the node.
+- `restore` and `backup` now open their closing report with `!` or `✗` when they exit `3`. They used to open with `✓`.
+- `restore` now prints one line per repository with what the network answered, then groups them by what you have to do. For those left unchecked it says not to start the node yet, quotes what `rad` said and prints the command that checks them ([details](./README.md#checking-a-repository-yourself)). It used to end by telling you to start the node.
 - `restore` asks about a private repository only the nodes that are its delegates or on its allow list, and exits `3` when your config names none.
 - `restore --no-sync` now exits `3`, because it checks nothing. It used to exit `0`.
 - `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
@@ -30,6 +35,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `schedule` now asks before it switches the timer to another home.
 - `backup --stop-node` now exits `3` when the node did not start again, and prints the command that starts it. It used to exit `0`.
 - `backup --stop-node` now refuses, with exit code `4`, when your key has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at. It used to stop the node, which then stayed down unless a service started it.
+- `backup` now names the repositories it could not save and quotes the reason, below the path of the archive. It used to print them between its other messages.
+- `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure quotes the reason.
+- `restore` now lists each policy it could not restore as the command that restores it.
+- `doctor` now opens its summary with the mark of the worst result. The summary used to have no mark.
 - `verify` now says that an archive is intact, and names the repositories that are missing from it, in `repositoriesMissing` with `--json`. It used to say that such an archive is complete.
 
 ### Removed
@@ -57,6 +66,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `backup --stop-node` now starts the node again when your key has no passphrase and `RAD_PASSPHRASE` is set. The node used to stay down unless a service started it.
 - `restore` without git now says to run it again with `--force`. The command it used to give was refused.
 - An empty `RAD_PASSPHRASE` now counts as not set, as it does for `rad`. `paper --words` and `restore --words` used to refuse it.
+- `backup` no longer tells you to pass `--repos private` for a repository that it tried to save and could not.
 - `restore` now names every repository it could not compare. It used to name five and count the rest.
 - `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
 - `--quiet` now keeps the names under a warning of `diff`, and the line that says what to do under one of `backup` or `schedule`.

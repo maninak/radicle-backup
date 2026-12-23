@@ -288,16 +288,16 @@ fn ask_key_passphrase(ctx: &Ctx, staging: &Path) -> Result<Option<Zeroizing<Stri
         return match key.seed(Some(&given)) {
             Err(Error::WrongPassphrase) => Err(Error::refused(
                 "RAD_PASSPHRASE does not open the Radicle key in this archive. Nothing was installed",
-                "set the passphrase the key had when the archive was taken and run this restore \
-                 again, or pass --no-sync to restore the archive unchecked",
+                "set the passphrase the key had when the archive was taken and run this restore again\n\
+                 or pass --no-sync to restore the archive unchecked",
             )),
             opened => opened.map(|_| None),
         };
     }
     if !ctx.term.is_interactive() {
         return Err(Error::refused(
-            "the Radicle key in this archive is locked with a passphrase, and there is no terminal \
-             to ask for it. Nothing was installed",
+            "the Radicle key in this archive has a passphrase, and there is no terminal to ask at\n\
+             nothing was installed",
             "set RAD_PASSPHRASE and run this restore again, or pass --no-sync to restore the \
              archive unchecked",
         ));
@@ -316,10 +316,10 @@ fn ask_key_passphrase(ctx: &Ctx, staging: &Path) -> Result<Option<Zeroizing<Stri
         }
     }
     Err(Error::refused(
-        "the Radicle key in this archive did not open, so nothing was compared with the network and \
-         nothing was installed",
-        "run this restore again with the right passphrase. Without it, --no-sync restores the \
-         archive unchecked",
+        "the Radicle key in this archive did not open\n\
+         nothing was compared with the network, and nothing was installed",
+        "run this restore again with the right passphrase\n\
+         without it, --no-sync restores the archive unchecked",
     ))
 }
 

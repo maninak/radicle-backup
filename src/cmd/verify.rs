@@ -11,7 +11,7 @@ use crate::error::{EXIT_CHECKS_FAILED, Error, Result};
 use crate::git::Git;
 use crate::key::{Identity, SecretKey};
 use crate::manifest::{Manifest, RepoRecord};
-use crate::term;
+use crate::term::{self, Mark};
 
 /// A check's stable id, printed as `checkId` for scripts to match on.
 ///
@@ -92,6 +92,10 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
         for problem in &report.problems {
             term.fail(problem);
         }
+        let is_noted_incomplete = matches!(
+            crate::archives::noted_completeness(&report.archive),
+            Ok(Completeness::Incomplete(_))
+        );
         if !missing.is_empty() {
             let names: Vec<&str> = missing.iter().map(|repo| repo.display_name()).collect();
             term.warn(&format!(
@@ -99,31 +103,44 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
                 term::count(names.len(), "repository is", "repositories are"),
                 term::shortlist(&names)
             ));
-        } else if matches!(
-            crate::archives::noted_completeness(&report.archive),
-            Ok(Completeness::Incomplete(_))
-        ) {
+        } else if is_noted_incomplete {
             term.warn("the note beside this archive says it may lack repositories");
         }
         term.blank();
         if report.passed() {
-            term.ok(&format!(
-                "{} is intact: {} files, {}",
-                report.archive.display(),
-                report.manifest.entries.len(),
-                term::human_bytes(report.manifest.total_bytes())
-            ));
+            let (mark, lacks) = match missing.len() {
+                0 if is_noted_incomplete => (Mark::Warn, ", but may lack repositories".to_string()),
+                0 => (Mark::Ok, String::new()),
+                n => {
+                    let lacking = term::count(n, "repository", "repositories");
+                    (Mark::Warn, format!(", but lacks {lacking}"))
+                }
+            };
+            term.closing(
+                mark,
+                &format!(
+                    "the archive is intact{lacks}: {}, {}",
+                    term::count(report.manifest.entries.len(), "file", "files"),
+                    term::human_bytes(report.manifest.total_bytes())
+                ),
+            );
+            term.path(mark, &report.archive);
             if !args.deep {
-                term.hint(
-                    "run verify with --deep to also test a restore into a temporary directory",
-                );
+                term.hint("to also test a restore into a temporary directory, run:");
+                term.passing_command(&format!(
+                    "rad backup verify --deep {}",
+                    term::shell_word(&report.archive.display().to_string())
+                ));
             }
         } else {
-            term.fail(&format!(
-                "{} has {}",
-                report.archive.display(),
-                crate::term::count(report.problems.len(), "problem", "problems")
-            ));
+            term.closing(
+                Mark::Fail,
+                &format!(
+                    "the archive has {}",
+                    term::count(report.problems.len(), "problem", "problems")
+                ),
+            );
+            term.path(Mark::Fail, &report.archive);
         }
     }
 

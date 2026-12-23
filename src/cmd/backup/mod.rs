@@ -915,11 +915,7 @@ fn report(
     match path {
         Some(path) => {
             term.closing(mark, &format!("{backed_up}. The archive is at:"));
-            let path = path.display().to_string();
-            match mark {
-                Mark::Ok | Mark::Step => term.passing_item(&path),
-                Mark::Warn | Mark::Fail => term.item(&path),
-            }
+            term.path(mark, path);
         }
         None => term.closing(
             mark,

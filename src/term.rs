@@ -21,6 +21,8 @@ pub enum Mark {
     Ok,
     Warn,
     Fail,
+    /// A question that could not be answered.
+    Unknown,
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +152,7 @@ impl Term {
             Mark::Ok => self.paint("32", "✓"),
             Mark::Warn => self.paint("33", "!"),
             Mark::Fail => self.paint("31", "✗"),
+            Mark::Unknown => self.dim("?"),
         };
         format!("{sign} {text}")
     }
@@ -182,10 +185,35 @@ impl Term {
 
     /// The line that says how the whole run came out. `--quiet` drops it only when all is well.
     pub fn closing(&self, mark: Mark, text: &str) {
-        let line = self.marked(mark, &self.bold(&visible(text)));
+        self.unless_fine(mark, &self.marked(mark, &self.bold(&visible(text))));
+    }
+
+    /// One finding about a topic, which `--quiet` drops when nothing is wrong with it.
+    pub fn finding(&self, mark: Mark, topic: &str, found: &str) {
+        let topic = self.bold(&format!("{topic}:"));
+        self.unless_fine(
+            mark,
+            &self.marked(mark, &format!("{topic} {}", visible(found))),
+        );
+    }
+
+    fn unless_fine(&self, mark: Mark, line: &str) {
         match mark {
-            Mark::Step | Mark::Ok => self.narrate(&line),
-            Mark::Warn | Mark::Fail => self.always(&line),
+            Mark::Step | Mark::Ok => self.narrate(line),
+            Mark::Warn | Mark::Fail | Mark::Unknown => self.always(line),
+        }
+    }
+
+    /// What fixes the finding above, in the colour of a command when it is one.
+    pub fn remedy(&self, mark: Mark, fix: &str) {
+        let is_command = ["rad ", "journalctl "]
+            .iter()
+            .any(|program| fix.starts_with(program));
+        let fix = visible(fix);
+        match (mark, is_command) {
+            (Mark::Ok | Mark::Step, _) => self.hint(&format!("--> {fix}")),
+            (_, true) => self.always(&format!("  --> {}", self.paint("36", &fix))),
+            (_, false) => self.always(&format!("  --> {fix}")),
         }
     }
 
@@ -198,6 +226,12 @@ impl Term {
             "  {}",
             self.marked(mark, &format!("{name}   {what_happened}"))
         ));
+    }
+
+    /// The path a closing line is about, on a line of its own so that it can be copied.
+    pub fn path(&self, mark: Mark, path: &std::path::Path) {
+        let line = format!("    {}", visible(&path.display().to_string()));
+        self.unless_fine(mark, &line);
     }
 
     /// One entry of a list under a `warn` or a `fail`.
@@ -242,10 +276,9 @@ impl Term {
         self.narrate(&format!("    {}", self.paint("36", &visible(command))));
     }
 
-    /// Marks a question that could not be answered, apart from the neutral `·` of a check that
-    /// passed. Never swallowed, because an unanswerable check is a diagnostic.
-    pub fn unknown(&self, text: &str) {
-        self.always(&format!("{} {}", self.dim("?"), visible(text)));
+    /// What to do next after a run that went well, which `--quiet` drops.
+    pub fn next_step(&self, text: &str) {
+        self.narrate(&format!("  {}", visible(text)));
     }
 
     /// A hint attached to a step that went fine, which `--quiet` drops.

@@ -177,8 +177,8 @@ pub(super) fn quiesce<'a>(
             Some(given) => match secret.seed(Some(&given)) {
                 Err(Error::WrongPassphrase) => {
                     return Err(Error::refused(
-                        "RAD_PASSPHRASE does not open your Radicle key. The node was not stopped, \
-                         and no archive was written",
+                        "RAD_PASSPHRASE does not open your Radicle key\n\
+                         the node was not stopped, and no archive was written",
                         "set the right passphrase and run again, or run without --stop-node",
                     ));
                 }
@@ -186,11 +186,11 @@ pub(super) fn quiesce<'a>(
             },
             None if !ctx.term.can_show_a_question() => {
                 return Err(Error::refused(
-                    "your Radicle key is locked with a passphrase, and there is no terminal to ask \
-                     for it when the node starts again. The node was not stopped, and no archive \
-                     was written",
-                    "set RAD_PASSPHRASE and run again, or run without --stop-node. If a service \
-                     runs your node, stop that service around the backup instead",
+                    "starting your node again needs the passphrase of your Radicle key, and there is \
+                     no terminal to ask at\n\
+                     the node was not stopped, and no archive was written",
+                    "set RAD_PASSPHRASE and run again, or run without --stop-node\n\
+                     if a service runs your node, stop that service around the backup instead",
                 ));
             }
             None => does_start_ask = true,
