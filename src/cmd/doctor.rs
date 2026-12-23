@@ -2168,7 +2168,7 @@ mod tests {
                     remedy.starts_with("if your last restore listed"),
                     "{remedy}"
                 );
-                assert!(remedy.contains("RAD_HOME='/other home' rad "), "{remedy}");
+                assert!(remedy.contains(&commands.rad("")), "{remedy}");
             }
         }
     }
