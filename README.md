@@ -6,6 +6,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-orange.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-000000.svg?logo=rust&logoColor=white)](./Cargo.toml)
 [![rad: - zwuwC3UnuVYy2tvG9dd11QCUbA7J](https://img.shields.io/static/v1?label=rad%3A&message=zwuwC3UnuVYy2tvG9dd11QCUbA7J&color=6666FF&cacheSeconds=64800)](https://app.radicle.at/nodes/seed.radicle.at/rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J)
+[![Seeds on Radicle](https://stats.radicle.at/repos/rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J.svg)](https://stats.radicle.at/repos/rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J)
 [![radicle.tools artifact](https://img.shields.io/badge/radicle.tools-artifact-ff1aff?labelColor=15161c)](https://radicle.tools)
 
 **Back up, restore and move a [Radicle](https://radicle.xyz) identity, node state and repositories. `rad backup`.**
