@@ -185,6 +185,11 @@ impl Term {
         self.always(&format!("    {}", self.paint("36", &visible(command))));
     }
 
+    /// A command that `--quiet` drops, because nothing needs it.
+    pub fn passing_command(&self, command: &str) {
+        self.narrate(&format!("    {}", self.paint("36", &visible(command))));
+    }
+
     /// Marks a question that could not be answered, apart from the neutral `·` of a check that
     /// passed. Never swallowed, because an unanswerable check is a diagnostic.
     pub fn unknown(&self, text: &str) {

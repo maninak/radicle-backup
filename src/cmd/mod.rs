@@ -487,6 +487,29 @@ impl Drop for Scratch {
     }
 }
 
+/// A `rad` command to print. It names a home that `--home` chose, because without it `rad`
+/// would work on the default one.
+pub fn rad_command(ctx: &Ctx, rest: &str) -> String {
+    match &ctx.global.home {
+        Some(home) => format!(
+            "RAD_HOME={} rad {rest}",
+            crate::term::shell_quoted(&home.display().to_string())
+        ),
+        None => format!("rad {rest}"),
+    }
+}
+
+/// A command of this program to print, naming a home that `--home` chose.
+pub fn rad_backup_command(ctx: &Ctx, rest: &str) -> String {
+    match &ctx.global.home {
+        Some(home) => format!(
+            "rad backup {rest} --home {}",
+            crate::term::shell_word(&home.display().to_string())
+        ),
+        None => format!("rad backup {rest}"),
+    }
+}
+
 /// Refuses a retention of zero, wherever it was spelled.
 ///
 /// A zero on a backup run would delete every archive but the one just written.

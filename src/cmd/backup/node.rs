@@ -52,7 +52,7 @@ impl NodeGuard<'_> {
             ));
             return;
         };
-        self.ctx.term.step("starting the node again");
+        self.ctx.term.step("starting your node again");
         let has_started = matches!(rad.start_node(), Ok(true));
         // The socket decides, because `rad` gives up on a slow node after six seconds and can
         // report one that is gone a moment later
@@ -90,8 +90,8 @@ fn owes_a_restart(stop_accepted: bool, why_running_is_unknown: Option<&str>) -> 
 }
 
 /// What a running node can cost a backup, printed when `--stop-node` is absent.
-const MAY_LAG: &str = "a repository that syncs during the backup may be saved slightly behind. \
-                       Use --stop-node for an exact copy.";
+const MAY_LAG: &str = "a repository that syncs during the backup may be saved slightly behind";
+const FOR_AN_EXACT_COPY: &str = "for an exact copy, pass --stop-node";
 
 /// Stops the node when `--stop-node` asks, and otherwise prints what a running node costs.
 ///
@@ -126,8 +126,17 @@ pub(super) fn quiesce<'a>(
     if !args.stop_node {
         // After a doubt, "the node is running" would contradict the line just printed
         match why_running_is_unknown {
-            Some(_) => ctx.term.detail(&format!("if it is, {MAY_LAG}")),
-            None => ctx.term.step(&format!("the node is running, so {MAY_LAG}")),
+            Some(_) => {
+                ctx.term.detail(&format!("if it is, {MAY_LAG}"));
+                ctx.term.detail(FOR_AN_EXACT_COPY);
+            }
+            None => {
+                ctx.term.step(
+                    "your node is running. A repository that syncs during the backup may be saved \
+                     slightly behind.",
+                );
+                ctx.term.hint(FOR_AN_EXACT_COPY);
+            }
         }
         return Ok(NodeGuard {
             ctx,
@@ -172,7 +181,7 @@ pub(super) fn quiesce<'a>(
             None => {}
         }
     }
-    ctx.term.step("stopping the node");
+    ctx.term.step("stopping your node");
     // The exit status matters, because a failed stop would otherwise cost the whole timeout
     // watching a socket that never closes
     let stop_accepted = rad.stop_node()?;

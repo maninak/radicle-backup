@@ -22,7 +22,7 @@ use crate::manifest::{
 use crate::move_code::{MOVE_CODE_WORK_FACTOR, MoveCode};
 use crate::rad::Rad;
 use crate::state;
-use crate::term;
+use crate::term::{self, Mark};
 
 mod destination;
 mod node;
@@ -140,7 +140,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
 
     let mut node = quiesce(ctx, args, rad.as_ref(), &secret)?;
 
-    term.step("reading policies and inventory");
+    term.step("reading your policies and repositories");
     let policies = db::read_policies(&home.policies_db())?;
     let routing = db::read_routing_counts(&home.node_db(), &node_id)?;
     let aliases = db::read_alias_book(&home.node_db())?;
@@ -273,7 +273,9 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         archive_repositories(ctx, &mut writer, &scratch, &git, &inventory, &mut manifest)?;
     let archived = bundled.archived;
     let dropped = bundled.failures.len();
-    let mut said = bundled.failures;
+    let mut said: Vec<String> = (bundled.failures.iter())
+        .map(|failure| failure.noted.clone())
+        .collect();
 
     writer.add_bytes(
         manifest::RESTORE_DOC_ENTRY,
@@ -356,10 +358,15 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         ctx,
         &manifest,
         &inventory,
-        archived,
         path.as_deref(),
-        &encryption,
-        &warnings,
+        &Closing {
+            failures: &bundled.failures,
+            unsaid: &warnings,
+            opens: Opens::with(&encryption, &seal),
+            is_move: matches!(purpose, Purpose::Move | Purpose::MoveKeepingSource),
+            sight,
+            is_node_left_down: node.is_left_down,
+        },
     )?;
     Ok(Outcome {
         path,
@@ -561,10 +568,18 @@ fn snapshot_into(writer: &mut Writer, scratch: &Scratch, source: &Path, entry: &
     Ok(())
 }
 
-/// How many repositories reached the archive, and a reason for each selected one that did not.
+/// How many repositories reached the archive, and each selected one that did not.
 struct Bundled {
     archived: usize,
-    failures: Vec<String>,
+    failures: Vec<Failure>,
+}
+
+/// A selected repository that is not in the archive, and why.
+struct Failure {
+    rid: String,
+    /// The line the manifest keeps, which names the repository on its own.
+    noted: String,
+    why: Error,
 }
 
 /// Bundles each selected repository and records what went in.
@@ -588,7 +603,14 @@ fn archive_repositories(
     ));
 
     let mut archived = 0;
-    let mut bundle_failures = Vec::new();
+    let mut failures = Vec::new();
+    let width = term::column_of(
+        inventory
+            .records
+            .iter()
+            .filter(|record| inventory.selected.contains(&record.rid))
+            .map(|record| record.display_name()),
+    );
     // The index keeps each bundle's lookup cheap, because a seed carries thousands of
     // repositories
     let by_rid: std::collections::BTreeMap<String, usize> = manifest
@@ -603,13 +625,22 @@ fn archive_repositories(
         let bundle = scratch.path_of("repository.bundle");
         // One broken repository must not cost the user every other one. Its failure is
         // printed, carried into the manifest and reflected in the exit code.
-        if let Err(error) = git.bundle(&repo_path, &bundle) {
-            bundle_failures.push(format!("{rid} could not be bundled: {error}"));
-            ctx.term.fail(&format!(
-                "{}: {}",
-                inventory.display_name(rid),
-                scratch.named_if_full(error)
-            ));
+        if let Err(why) = git.bundle(&repo_path, &bundle) {
+            let noted = format!("{rid} could not be bundled: {why}");
+            let why = scratch.named_if_full(why);
+            let name = inventory.display_name(rid);
+            // A `--json` run prints no closing report, so it says everything here
+            match ctx.global.json {
+                true => {
+                    ctx.term.fail(&format!("{name}: {why}"));
+                }
+                false => (ctx.term).row(Mark::Fail, &name, width, "could not be bundled"),
+            }
+            failures.push(Failure {
+                rid: rid.clone(),
+                noted,
+                why,
+            });
             let _ = std::fs::remove_file(&bundle);
             continue;
         }
@@ -629,24 +660,19 @@ fn archive_repositories(
         archived += 1;
     }
 
-    // The failures go back to `run`, which assigns `manifest.warnings` wholesale before
-    // `finish`. Each is printed here, so `run` keeps them out of the report.
-    if !bundle_failures.is_empty() {
+    if ctx.global.json && !failures.is_empty() {
         ctx.term.warn(&format!(
             "{} of {} could not be bundled and {} NOT in this archive",
-            bundle_failures.len(),
+            failures.len(),
             term::count(
                 inventory.selected.len(),
                 "selected repository",
                 "selected repositories"
             ),
-            term::is_or_are(bundle_failures.len())
+            term::is_or_are(failures.len())
         ));
     }
-    Ok(Bundled {
-        archived,
-        failures: bundle_failures,
-    })
+    Ok(Bundled { archived, failures })
 }
 
 /// The sidecar's shell command that opens the archive, and the paragraph saying what that
@@ -794,14 +820,65 @@ fn prune(ctx: &Ctx, current: &Path, manifest: &Manifest, keep: usize) -> Result<
     Ok(())
 }
 
+/// What opens the archive, as the report says it.
+enum Opens<'a> {
+    Plaintext,
+    Passphrase,
+    MoveCode,
+    Keys(&'a [String]),
+}
+
+impl<'a> Opens<'a> {
+    fn with(encryption: &'a Encryption, seal: &Seal<'_>) -> Self {
+        match (encryption, seal) {
+            (_, Seal::MoveCode(_)) => Self::MoveCode,
+            (Encryption::Plaintext, _) => Self::Plaintext,
+            (Encryption::Recipients(keys), _) => Self::Keys(keys),
+            (Encryption::Passphrase(_), _) => Self::Passphrase,
+        }
+    }
+}
+
+/// What the closing report needs besides the archive's own manifest.
+struct Closing<'a> {
+    failures: &'a [Failure],
+    /// The warnings no earlier line printed.
+    unsaid: &'a [String],
+    opens: Opens<'a>,
+    is_move: bool,
+    sight: inventory::PrivateSight,
+    is_node_left_down: bool,
+}
+
+impl Closing<'_> {
+    /// The mark and what follows the alias. Only a run that exits 0 with nothing below for the
+    /// user to act on gets the check mark.
+    fn line(&self, archived: usize, stranded: usize) -> (Mark, String) {
+        let failed = self.failures.len();
+        if failed > 0 {
+            let of = term::count(failed + archived, "repository", "repositories");
+            (Mark::Fail, format!(" without {failed} of {of}"))
+        } else if self.sight == inventory::PrivateSight::Blind {
+            (Mark::Warn, " without any repository".to_string())
+        } else if stranded > 0 {
+            let of = term::count(stranded, "private repository", "private repositories");
+            (Mark::Warn, format!(" without {of}"))
+        } else if self.is_node_left_down {
+            (Mark::Warn, ". Your node is still stopped".to_string())
+        } else if !self.unsaid.is_empty() || self.sight != inventory::PrivateSight::Seen {
+            (Mark::Warn, String::new())
+        } else {
+            (Mark::Ok, String::new())
+        }
+    }
+}
+
 fn report(
     ctx: &Ctx,
     manifest: &Manifest,
     inventory: &Inventory,
-    archived: usize,
     path: Option<&Path>,
-    encryption: &Encryption,
-    unsaid: &[String],
+    closing: &Closing<'_>,
 ) -> Result<()> {
     if ctx.global.json {
         let mut value = serde_json::to_value(manifest)?;
@@ -814,65 +891,6 @@ fn report(
         return ctx.term.print_json(&value);
     }
 
-    let term = &ctx.term;
-    term.blank();
-    match path {
-        Some(path) => term.ok(&format!("wrote {}", path.display())),
-        None => term.ok("wrote the archive to stdout"),
-    }
-    // The labels mark these lines as what the archive holds, so they never read as diagnostics
-    term.hint(&format!(
-        "identity: {} ({})",
-        manifest.identity.alias.as_deref().unwrap_or("unnamed"),
-        manifest.identity.did,
-    ));
-    let mut saved = vec!["your key".to_string()];
-    if manifest.repo_selection != RepoSelection::None {
-        saved.push(match manifest.repo_selection {
-            RepoSelection::Private => {
-                term::count(archived, "private repository", "private repositories")
-            }
-            _ => term::count(archived, "repository", "repositories"),
-        });
-    }
-    // Policies show only above the identity tier, because only those tiers carry the policy
-    // database
-    if manifest.tier != Tier::Identity {
-        saved.push(format!(
-            "{} seeded and {} followed policies",
-            manifest.policies.seeded, manifest.policies.followed
-        ));
-    }
-    let saved = saved.join(", ");
-    term.hint(&format!(
-        "saved: {saved} ({})",
-        term::human_bytes(manifest.total_bytes())
-    ));
-    term.hint(&format!(
-        "settings: --tier {} --repos {}",
-        manifest.tier.as_str(),
-        manifest.repo_selection.as_str(),
-    ));
-
-    // The recipient keys are named here as well as in the note, because this run is the last
-    // moment the user can check they still hold a matching private key
-    if let Encryption::Recipients(recipients) = encryption {
-        term.detail(&format!(
-            "opens only with the private half of {}",
-            if recipients.len() == 1 {
-                "this key"
-            } else {
-                "one of these keys"
-            }
-        ));
-        for recipient in recipients {
-            term.detail(recipient);
-        }
-    }
-
-    if !manifest.identity.key_is_encrypted {
-        term.warn("the archived key has no passphrase of its own");
-    }
     // A private repository left out is lost only if no peer holds it. The check reads `bundle`
     // on `manifest.repos`, because a selected repository whose bundle failed is not included.
     let carried: BTreeSet<&str> = manifest
@@ -881,12 +899,45 @@ fn report(
         .filter(|record| record.bundle.is_some())
         .map(|record| record.rid.as_str())
         .collect();
+    // One that was asked for and failed is in the group of its own below
     let stranded = inventory
         .private()
         .filter(|record| !carried.contains(record.rid.as_str()))
+        .filter(|record| !inventory.selected.contains(&record.rid))
         .filter(|record| !record.has_another_holder())
         .count();
+
+    let term = &ctx.term;
+    let alias = manifest.identity.alias.as_deref();
+    let (mark, how) = closing.line(carried.len(), stranded);
+    let backed_up = format!("backed up {}{how}", alias.unwrap_or("your identity"));
+    term.blank();
+    match path {
+        Some(path) => {
+            term.closing(mark, &format!("{backed_up}. The archive is at:"));
+            let path = path.display().to_string();
+            match mark {
+                Mark::Ok | Mark::Step => term.passing_item(&path),
+                Mark::Warn | Mark::Fail => term.item(&path),
+            }
+        }
+        None => term.closing(
+            mark,
+            &format!("{backed_up}. The archive went to standard output"),
+        ),
+    }
+    term.hint(&format!(
+        "identity: {} ({})",
+        alias.unwrap_or("unnamed"),
+        manifest.identity.did,
+    ));
+    report_what_was_saved(term, manifest, carried.len(), &closing.opens);
+
+    if !closing.failures.is_empty() {
+        report_failures(ctx, inventory, closing.failures, closing.is_move);
+    }
     if stranded > 0 {
+        term.blank();
         term.warn(&format!(
             "{} not in this archive and on no other node",
             term::count(
@@ -895,17 +946,124 @@ fn report(
                 "private repositories are"
             )
         ));
-        term.detail("include them with --repos private");
+        term.detail(match stranded {
+            1 => "to include it, run:",
+            _ => "to include them, run:",
+        });
+        term.command(&crate::cmd::rad_backup_command(ctx, "--repos private"));
+    }
+    if !closing.unsaid.is_empty() || !manifest.identity.key_is_encrypted {
+        term.blank();
+    }
+    if !manifest.identity.key_is_encrypted {
+        term.warn("the archived key has no passphrase of its own");
     }
     // Only what was not printed as it happened. The manifest keeps every one of them.
-    for warning in unsaid {
+    for warning in closing.unsaid {
         term.warn(warning);
     }
-    if let Some(path) = path {
+    if let (Some(path), false) = (path, closing.is_move) {
         term.blank();
-        term.hint(&format!("check it: rad-backup verify {}", path.display()));
+        term.hint("to check the archive, run:");
+        term.passing_command(&format!(
+            "rad backup verify {}",
+            term::shell_word(&path.display().to_string())
+        ));
     }
     Ok(())
+}
+
+/// The dim lines under the closing one, which say what the archive holds and what opens it.
+fn report_what_was_saved(
+    term: &term::Term,
+    manifest: &Manifest,
+    archived: usize,
+    opens: &Opens<'_>,
+) {
+    let mut saved = "your key".to_string();
+    if manifest.repo_selection != RepoSelection::None {
+        saved.push_str(", ");
+        saved.push_str(&match manifest.repo_selection {
+            RepoSelection::Private => {
+                term::count(archived, "private repository", "private repositories")
+            }
+            _ => term::count(archived, "repository", "repositories"),
+        });
+    }
+    term.hint(&format!(
+        "saved: {saved} ({})",
+        term::human_bytes(manifest.total_bytes())
+    ));
+    // Policies show only above the identity tier, because only those tiers carry the policy
+    // database
+    if manifest.tier != Tier::Identity {
+        term.hint(&format!(
+            "policies: seed {}, follow {}",
+            term::count(manifest.policies.seeded, "repository", "repositories"),
+            term::count(manifest.policies.followed, "node", "nodes")
+        ));
+    }
+    match opens {
+        Opens::Plaintext => term.hint("opens without a passphrase"),
+        Opens::Passphrase => term.hint("opens only with the archive passphrase"),
+        Opens::MoveCode => term.hint("opens only with the move code"),
+        // The keys are named here as well as in the note, because this run is the last moment
+        // the user can check they still hold a matching private key
+        Opens::Keys(keys) => {
+            term.hint(match keys.len() {
+                1 => "opens only with the private half of this key:",
+                _ => "opens only with the private half of one of these keys:",
+            });
+            for key in *keys {
+                term.hint(&format!("  {key}"));
+            }
+        }
+    }
+    term.hint(&format!(
+        "settings: --tier {} --repos {}",
+        manifest.tier.as_str(),
+        manifest.repo_selection.as_str(),
+    ));
+}
+
+/// Names every selected repository that is not in the archive, and what git said about it.
+fn report_failures(ctx: &Ctx, inventory: &Inventory, failures: &[Failure], is_move: bool) {
+    let term = &ctx.term;
+    let names: Vec<String> = (failures.iter())
+        .map(|failure| inventory.display_name(&failure.rid))
+        .collect();
+    let width = term::column_of(names.iter().map(String::as_str));
+    term.blank();
+    term.fail(&format!(
+        "{} NOT in the archive:",
+        term::count(failures.len(), "repository is", "repositories are")
+    ));
+    let mut damaged = None;
+    for (failure, name) in failures.iter().zip(&names) {
+        term.named_item(name, width, &failure.rid);
+        match &failure.why {
+            Error::Command { stderr, .. } if !stderr.is_empty() => {
+                damaged = damaged.or(Some(&failure.rid));
+                term.quote("git", stderr);
+            }
+            why => term.reason(&why.to_string()),
+        }
+    }
+    // A move deletes this archive and says what to do next itself
+    if !is_move {
+        term.detail(match failures.len() {
+            1 => "the repository is still on this machine. The next backup tries it again",
+            _ => "the repositories are still on this machine. The next backup tries them again",
+        });
+    }
+    if let Some(rid) = damaged {
+        term.detail(match failures.len() {
+            1 => "to see whether it is damaged, run:",
+            _ => "to see whether one is damaged, run this with its folder, such as:",
+        });
+        let folder = ctx.home.repository_path(rid).display().to_string();
+        term.command(&format!("git --git-dir {} fsck", term::shell_word(&folder)));
+    }
 }
 
 fn read_hostname() -> Option<String> {

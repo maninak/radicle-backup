@@ -320,7 +320,8 @@ struct Reported {
 fn say_how_to_start(ctx: &Ctx) {
     ctx.term.blank();
     ctx.term.detail("to start your node, run:");
-    ctx.term.command(&rad_command(ctx, "node start"));
+    ctx.term
+        .command(&crate::cmd::rad_command(ctx, "node start"));
 }
 
 /// Clears what killed runs left, and refuses while a node from one still runs with the key.
@@ -1735,7 +1736,7 @@ fn report_lost_policies(ctx: &Ctx, lost: &PoliciesLost) {
                 .iter()
                 .map(|arg| term::shell_word(arg))
                 .collect();
-            term.command(&rad_command(ctx, &words.join(" ")));
+            term.command(&crate::cmd::rad_command(ctx, &words.join(" ")));
         }
     }
     if !skipped.is_empty() {
@@ -1747,18 +1748,6 @@ fn report_lost_policies(ctx: &Ctx, lost: &PoliciesLost) {
         for policy in &skipped {
             term.item(&format!("{} ({})", policy.id, policy.kind));
         }
-    }
-}
-
-/// A `rad` command to print. It names a home that `--home` chose, because without it `rad`
-/// would work on the default one.
-fn rad_command(ctx: &Ctx, rest: &str) -> String {
-    match &ctx.global.home {
-        Some(home) => format!(
-            "RAD_HOME={} rad {rest}",
-            shell_quoted(&home.display().to_string())
-        ),
-        None => format!("rad {rest}"),
     }
 }
 
@@ -2089,7 +2078,7 @@ fn report(
         term.detail(&format!(
             "if you ever wrote in {one_of_them}, run this before you start your node:"
         ));
-        term.command(&rad_command(
+        term.command(&crate::cmd::rad_command(
             ctx,
             &format!("follow {}", manifest.identity.node_id),
         ));

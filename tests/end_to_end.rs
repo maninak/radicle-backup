@@ -1236,7 +1236,7 @@ fn a_backup_leaves_the_node_running_when_nobody_could_unlock_the_key_again() {
     let command = network.stopping_the_node();
     let stays_up = |status: Option<i32>, said: &str| {
         assert_eq!(status, Some(4), "{said}");
-        assert!(!said.contains("stopping the node"), "{said}");
+        assert!(!said.contains("stopping your node"), "{said}");
         assert!(fixture.path("up").exists(), "{said}");
         assert!(!fixture.path("backups").exists(), "{said}");
         assert!(said.contains("RAD_PASSPHRASE"), "{said}");
@@ -1281,7 +1281,8 @@ fn a_backup_whose_node_did_not_start_again_exits_3_and_says_how_to_start_it() {
     assert_checks_failed(&ran, "a backup whose node stayed down");
     let start = format!("RAD_HOME='{}' rad node start", fixture.home().display());
     assert!(stderr(&ran).contains(&start), "{}", stderr(&ran));
-    assert!(stderr(&ran).contains("wrote"), "{}", stderr(&ran));
+    let closing = "! backed up fixture. Your node is still stopped. The archive is at:";
+    assert!(stderr(&ran).contains(closing), "{}", stderr(&ran));
 }
 
 /// A peer can break the network's copy for everyone, so the archive's comes back in its place.
@@ -2809,7 +2810,7 @@ fn a_private_selection_leaves_out_the_repository_rad_calls_public() {
 
     // An archive that carries none of the repositories it was taken for says so in the summary
     assert!(
-        said.contains("saved: your key, 0 private repositories,"),
+        said.contains("saved: your key, 0 private repositories ("),
         "{said}"
     );
 }
@@ -4061,7 +4062,9 @@ fn a_backup_that_lost_a_repository_writes_the_archive_and_still_exits_three() {
     );
     let archive = only_archive(&backups);
     assert!(archive.is_file(), "the archive should still exist: {said}");
-    assert!(said.contains(RID), "it has to name what it lost: {said}");
+    let closing = "✗ backed up fixture without 1 of 1 repository. The archive is at:\n";
+    let (_, below) = said.split_once(closing).expect("the closing line says so");
+    assert!(below.contains(RID), "it has to name what it lost: {said}");
 }
 
 // Windows has no shell for the shipped POSIX script

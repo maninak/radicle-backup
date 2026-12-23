@@ -135,18 +135,23 @@ Every knob that is not a one-off is an environment variable, so a run is configu
 Taking the default archive of a home with four repositories, two of them private:
 
 ```
-· the node is running, so a repository that syncs during the backup may be saved slightly behind. Use --stop-node for an exact copy.
-· reading policies and inventory
+· your node is running. A repository that syncs during the backup may be saved slightly behind.
+  for an exact copy, pass --stop-node
+· reading your policies and repositories
 · archiving the identity
 · archiving policies, aliases and inbox state
 · bundling 2 repositories
 
-✓ wrote ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
+✓ backed up alice. The archive is at:
+    ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
   identity: alice (did:key:z6Mk<nid>)
-  saved: your key, 2 private repositories, 16 seeded and 3 followed policies (30.7 KiB)
+  saved: your key, 2 private repositories (30.7 KiB)
+  policies: seed 16 repositories, follow 3 nodes
+  opens only with the archive passphrase
   settings: --tier state --repos private
 
-  check it: rad-backup verify ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
+  to check the archive, run:
+    rad backup verify ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 
 The two private repositories were saved. The two public ones are on other nodes, so they were left out. A plain-text note is written beside every archive as `<name>.README.txt`, saying what the file is and how to open it, for whoever finds it without this tool.
