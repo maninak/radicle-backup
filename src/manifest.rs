@@ -15,8 +15,10 @@ pub const RESTORE_DOC_ENTRY: &str = "RESTORE.md";
 /// Entry name of the standalone restore script inside the archive.
 pub const RESTORE_SCRIPT_ENTRY: &str = "restore.sh";
 
-/// Whether a string may be handed to `rad` or `git` as an identifier, which is base58 with
-/// an optional `rad:` prefix.
+/// Whether a string may be handed to `rad` or `git` as an identifier, which is letters
+/// and digits with an optional `rad:` prefix. Looser than base58, and enough to stop a flag or a
+/// path. A stricter check would refuse archives already written from a home with a renamed copy
+/// such as `zOld` in its storage.
 ///
 /// Ids arrive from an unvouched archive, and a value beginning with `-` in an argv position
 /// reads as a flag.
@@ -293,27 +295,35 @@ impl RepoRecord {
         self.visibility.is_some()
     }
 
-    /// Whether anything but this machine could hand this repository back, because another
-    /// node announced it, its owner allowed a peer to hold it, or somebody else delegates it.
+    /// Whether another node was seen holding this repository, because it announced it or its
+    /// signed refs are in it.
     ///
-    /// A second delegate holds the repository by definition.
+    /// An allowed peer or a second delegate counts only once it signed something, because
+    /// either may never have fetched the repository.
     pub fn has_another_holder(&self) -> bool {
-        self.other_seeds.is_some_and(|seeds| seeds > 0)
-            || !self.allowed.is_empty()
-            || self.delegates.len() > 1
+        // The record does not say which node is this one. Where this identity is no delegate,
+        // a delegate that signed is another node.
+        let another_signed = self.sigrefs.len() > 1
+            || (!self.is_delegate
+                && self.sigrefs.keys().any(|node| {
+                    self.delegates
+                        .iter()
+                        .any(|did| did.ends_with(node.as_str()))
+                }));
+        another_signed || self.other_seeds.is_some_and(|seeds| seeds > 0)
     }
 
-    /// Whether a fetch has nobody to ask about this repository, which holds only for a private
-    /// repository delegated to the archived identity alone and allowed to nobody.
-    ///
-    /// `rad sync --fetch` reaches a private repository through its delegates and allowed
-    /// peers. An empty delegate list means nothing was read and answers false, because a
-    /// needless fetch costs seconds and a skipped comparison costs a peer history.
-    pub fn has_nowhere_to_fetch_from(&self) -> bool {
-        self.is_private()
-            && self.allowed.is_empty()
-            && self.delegates.len() == 1
-            && self.is_delegate
+    /// Whether a node may hear of this repository, by the rule heartwood's `Doc::is_visible_to`
+    /// follows. Nobody may hear of one whose identity document was not read, because it may be
+    /// private and a node that is asked for an id learns it.
+    pub fn is_visible_to(&self, node_id: &str) -> bool {
+        self.is_public()
+            || (self.is_private()
+                && self
+                    .delegates
+                    .iter()
+                    .chain(&self.allowed)
+                    .any(|did| did.strip_prefix("did:key:").unwrap_or(did) == node_id))
     }
 }
 
@@ -371,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_private_repository_allowed_to_a_peer_still_has_somewhere_else_to_come_from() {
+    fn only_a_node_seen_holding_a_private_repository_counts_as_another_holder() {
         let mut record = RepoRecord {
             rid: "rad:zAAA".to_string(),
             name: None,
@@ -383,7 +393,7 @@ mod tests {
             policy: None,
             head: None,
             refs: 0,
-            sigrefs: BTreeMap::new(),
+            sigrefs: BTreeMap::from([(ONLY_US.to_string(), "a".repeat(40))]),
             other_seeds: None,
             bundle: None,
         };
@@ -393,85 +403,50 @@ mod tests {
             "a private repository allowed to nobody is on this disk alone"
         );
 
+        // Neither may ever have fetched it
         record.allowed = vec![SOMEBODY_ELSE.to_string()];
-        assert!(
-            record.has_another_holder(),
-            "a private repository allowed to a seed can be fetched back from it"
-        );
-
-        record.allowed = Vec::new();
+        assert!(!record.has_another_holder());
         record.delegates = vec![ONLY_US.to_string(), SOMEBODY_ELSE.to_string()];
+        assert!(!record.has_another_holder());
+
+        record
+            .sigrefs
+            .insert(SOMEBODY_ELSE.to_string(), "b".repeat(40));
         assert!(
             record.has_another_holder(),
-            "a second delegate holds the repository by definition, so it is not lost with this \
-             disk"
-        );
-
-        record.delegates = vec![ONLY_US.to_string()];
-        assert!(
-            !record.has_another_holder(),
-            "being the only delegate is what having nobody else looks like"
+            "a peer whose signed work is here had the repository to sign it in"
         );
     }
 
-    /// The check `restore` uses to skip the sigrefs comparison. Skipping it for a repository
-    /// somebody else holds makes the restored peer history diverge, so each way a repository stays
-    /// reachable is asserted on its own.
+    /// Asking a node for a private repository tells it the id.
     #[test]
-    fn only_a_private_repository_delegated_to_us_alone_has_nobody_to_ask() {
-        let mut record = RepoRecord {
-            rid: "rad:zAAA".to_string(),
-            name: None,
-            visibility: Some("private".to_string()),
-            allowed: Vec::new(),
-            is_delegate: true,
-            delegates: vec![ONLY_US.to_string()],
-            scope: None,
-            policy: None,
-            head: None,
-            refs: 0,
-            sigrefs: BTreeMap::new(),
-            other_seeds: None,
-            bundle: None,
-        };
-        assert!(record.has_nowhere_to_fetch_from());
-
-        record.allowed = vec![SOMEBODY_ELSE.to_string()];
-        assert!(
-            !record.has_nowhere_to_fetch_from(),
-            "a private repository allowed to a peer is fetched from that peer"
-        );
-
-        record.allowed = Vec::new();
-        record.delegates.push(SOMEBODY_ELSE.to_string());
-        assert!(
-            !record.has_nowhere_to_fetch_from(),
-            "a private repository with a second delegate is fetched from that delegate"
-        );
-
-        record.delegates = Vec::new();
-        assert!(
-            !record.has_nowhere_to_fetch_from(),
-            "an archive too old to name the delegates says nothing about who holds it"
-        );
-
-        record.delegates = vec![ONLY_US.to_string()];
-        record.visibility = Some("public".to_string());
-        assert!(!record.has_nowhere_to_fetch_from());
-
-        record.visibility = None;
-        assert!(
-            !record.has_nowhere_to_fetch_from(),
-            "a repository nothing could ask about is not a repository nobody holds"
-        );
-
-        record.visibility = Some("private".to_string());
-        record.delegates = vec![SOMEBODY_ELSE.to_string()];
-        record.is_delegate = false;
-        assert!(
-            !record.has_nowhere_to_fetch_from(),
-            "a repository whose one delegate is somebody else has that somebody to ask"
-        );
+    fn only_a_delegate_or_an_allowed_node_may_hear_of_a_private_repository() {
+        let mut record: RepoRecord = serde_json::from_value(serde_json::json!({
+            "rid": "rad:zAAA",
+            "refs": 1,
+            "visibility": "private",
+            "delegate": true,
+            "delegates": ["did:key:z6MkOwn", "did:key:z6MkDelegate"],
+            "allowed": ["did:key:z6MkAllowed"],
+        }))
+        .expect("it is a record");
+        for (visibility, heard_by) in [
+            (Some("private"), [true, true, false]),
+            (Some("public"), [true, true, true]),
+            (None, [false, false, false]),
+        ] {
+            record.visibility = visibility.map(str::to_string);
+            let hears = |node_id: &str| record.is_visible_to(node_id);
+            assert_eq!(
+                [
+                    hears("z6MkDelegate"),
+                    hears("z6MkAllowed"),
+                    hears("z6MkSeed")
+                ],
+                heard_by,
+                "{visibility:?}"
+            );
+        }
     }
 
     /// Every check that counts public repositories ends its remedy in `rad sync --announce`,

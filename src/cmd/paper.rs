@@ -92,7 +92,7 @@ pub fn run(ctx: &Ctx, args: &Paper) -> Result<()> {
                 "write it to a file with --output <path>, or pipe it to another program",
             ));
         }
-        None => ctx.term.print(&sheet)?,
+        None => ctx.term.print_as_is(&sheet)?,
     }
     Ok(())
 }

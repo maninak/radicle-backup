@@ -109,7 +109,10 @@ pub fn restore(ctx: &Ctx, alias: Option<&str>) -> Result<()> {
     ctx.term
         .hint("your key and alias are restored. Run `rad node start` to reconnect to the network");
     ctx.term
-        .hint("to get your repositories back, run `rad clone <rid>` for each one");
+        .detail("to get your repositories back, run `rad clone <rid>` for each one");
+    ctx.term.detail(
+        "for a private one add `--seed <nid>` of a node allowed to have it, so no other learns its id",
+    );
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use crate::cli::Verify;
 use crate::cmd::Ctx;
 use crate::container::Reader;
 use crate::db;
-use crate::error::{EXIT_CHECKS_FAILED, Result};
+use crate::error::{EXIT_CHECKS_FAILED, Error, Result};
 use crate::git::Git;
 use crate::key::{Identity, SecretKey};
 use crate::manifest::Manifest;
@@ -145,6 +145,14 @@ pub fn check(
         let staging = scratch.path_of("home");
         let scan = reader.unpack(archive, &staging)?;
         check_unpacked_home(&staging, &scan.manifest, &mut checks, &mut problems)?;
+        let holds_a_bundle = scan.manifest.repos.iter().any(|repo| repo.bundle.is_some());
+        if holds_a_bundle && Git::new().fsck_reaches_a_bundle() == Some(false) {
+            let (major, minor) = crate::git::FSCK_ON_A_BUNDLE_SINCE;
+            ctx.term.warn(&format!(
+                "this git cannot check the archived repositories for damage, so git \
+                 {major}.{minor} or newer may still refuse one"
+            ));
+        }
         scan
     } else {
         reader.scan(archive)?
@@ -314,14 +322,26 @@ fn check_unpacked_home(
     let mut bundles_opened = 0;
     for repo in manifest.repos.iter().filter(|repo| repo.bundle.is_some()) {
         let bundle = staging.join(crate::git::bundle_entry(&repo.rid));
-        match git.bundle_refs(&bundle) {
+        // Restored for real, because git can list the refs of a bundle it then refuses. One at
+        // a time, so the check needs room for the biggest repository and not for all of them.
+        let opened = git.bundle_refs(&bundle).and_then(|refs| {
+            let target = staging.join("opened");
+            let restored = git
+                .init_bare(&target)
+                .and_then(|()| git.unbundle(&target, &bundle));
+            if target.exists() {
+                std::fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+            }
+            restored.map(|()| refs)
+        });
+        match opened {
             Ok(refs) if !refs.is_empty() => bundles_opened += 1,
             Ok(_) => problems.push(format!(
                 "{}: the archived copy of this repository is empty",
                 repo.rid
             )),
             Err(e) => problems.push(format!(
-                "{}: the archived copy of this repository could not be opened: {}",
+                "{}: the archived copy of this repository could not be restored: {}",
                 repo.rid,
                 e.one_line()
             )),
@@ -331,8 +351,8 @@ fn check_unpacked_home(
     Ok(())
 }
 
-/// The check over the archived repositories, passed only when every one opened with work in
-/// it.
+/// The check over the archived repositories, passed only when every one was restored with
+/// work in it.
 ///
 /// Returns `None` when the archive includes no repository.
 fn repositories_check(opened: usize, carried: usize) -> Option<(CheckId, String, bool)> {
@@ -340,17 +360,15 @@ fn repositories_check(opened: usize, carried: usize) -> Option<(CheckId, String,
         return None;
     }
     let passed = opened == carried;
-    // The wording names only what was tested. `git` lists each bundle's refs and never
-    // unpacks it, so "restored" would claim more.
-    let can_be_opened = crate::term::count(
+    let can_be_restored = crate::term::count(
         carried,
-        "archived repository can be opened",
-        "archived repositories can be opened",
+        "archived repository can be restored",
+        "archived repositories can be restored",
     );
     let said = if passed {
-        can_be_opened
+        can_be_restored
     } else {
-        format!("{opened} of {can_be_opened}")
+        format!("{opened} of {can_be_restored}")
     };
     Some((CheckId::Repositories, said, passed))
 }

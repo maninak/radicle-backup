@@ -22,7 +22,7 @@ Nothing in the format depends on a `rad` version. An archive written next to Rad
 | `keys/radicle` | `0600` | Always. The private key, byte for byte as it was on disk, keeping whatever passphrase it had. |
 | `keys/radicle.pub` | `0644` | Always. |
 | `config.json` | `0644` | The home had one. |
-| `policies.json` | `0644` | Tier `state` or `full`. Seeding and following policies as readable JSON, so a future Radicle whose schema has moved on can still be told what to seed. |
+| `policies.json` | `0644` | Tier `state` or `full`. Seeding and following policies as readable JSON, so a future Radicle whose schema has moved on can still be told what to seed. An archive with no `node/policies.db` has its policies here alone, so restore them from here. |
 | `aliases.json` | `0644` | Tier `state` or `full`. Peer aliases this node had learned. |
 | `node/policies.db` | `0600` | Tier `state` or `full`, and the file exists. A consistent snapshot, taken through SQLite's online backup API rather than copied. |
 | `node/notifications.db` | `0600` | Tier `state` or `full`, and the file exists. |
@@ -95,7 +95,7 @@ Keys are camelCase. Unknown keys must be ignored, and unknown values of `tier` a
 Fields that carry weight:
 
 - **`entries[].sha256`** is over the entry's bytes as stored, uncompressed and unencrypted. It is the whole of verification: an entry listed but absent, an entry present but unlisted, a length that disagrees or a digest that disagrees are all errors.
-- **`repos[].sigrefs`** maps a peer's node id to the object its `refs/rad/sigrefs` pointed at when the archive was taken. Comparing it with what other nodes announced they hold of your refs is how a restore detects that pushing on top of it would make your history diverge.
+- **`repos[].sigrefs`** maps a peer's node id to the object its `refs/rad/sigrefs` pointed at when the archive was taken. Your own node id in it means the repository has signed work of yours, so a reader compares it with the network before anything is signed on top.
 - **`repos[].bundle`** is absent when the repository was described but not included, which is how a `state` archive keeps an inventory without the data.
 - **`repos[].visibility`** is `public` or `private`, from the repository's identity document; a document with no `visibility` is public, as heartwood reads it. `private` means the open network does not carry it, and `repos[].allowed` lists the peers its owner allowed to hold a copy. That list being empty is what makes a repository unrecoverable without this archive.
 - **`identity.keyEncrypted`** says whether the archived key has a passphrase of its own. When it is `false`, the archive's own encryption is the only thing protecting the identity.
@@ -109,20 +109,22 @@ age -d archive.tar.zst.age | zstd -dc | tar -tv        # what is in it
 age -d archive.tar.zst.age | zstd -dc | tar -xO manifest.json | jq .
 
 age -d archive.tar.zst.age | zstd -dc | tar -x         # all of it
-install -m 600 keys/radicle ~/.radicle/keys/radicle
-install -m 644 keys/radicle.pub ~/.radicle/keys/radicle.pub
-install -m 644 config.json ~/.radicle/config.json
-install -m 600 node/policies.db ~/.radicle/node/policies.db
+home=~/radicle-restored                                # a new folder, never a home in use
+mkdir "$home" "$home/keys" "$home/node" "$home/storage"
+install -m 600 keys/radicle "$home/keys/radicle"
+install -m 644 keys/radicle.pub "$home/keys/radicle.pub"
+install -m 644 config.json "$home/config.json"
+install -m 600 node/policies.db "$home/node/policies.db"
 
 rid=z<rid>
-git init --bare ~/.radicle/storage/$rid
-git --git-dir ~/.radicle/storage/$rid -c fetch.fsckObjects=true fetch --force repos/$rid.bundle 'refs/*:refs/*'
-git --git-dir ~/.radicle/storage/$rid symbolic-ref HEAD "$(jq -r '.repos[]|select(.rid|endswith("'$rid'")).head' manifest.json)"
+git init --bare "$home/storage/$rid"
+git --git-dir "$home/storage/$rid" -c fetch.fsckObjects=true fetch --force repos/$rid.bundle 'refs/*:refs/*'
+git --git-dir "$home/storage/$rid" symbolic-ref HEAD "$(jq -r '.repos[]|select(.rid|endswith("'$rid'")).head' manifest.json)"
 ```
 
-`fetch.fsckObjects` because a bundle is the one part of an archive that nothing else validates, and one can carry a tree entry named `.git` or `..`. Git consults that setting on a bundle only from 2.46; an older one accepts it and checks nothing, so a run that says nothing looks exactly like one that checked.
+`fetch.fsckObjects` because a bundle is the one part of an archive that nothing else validates, and one can carry a tree entry named `.git` or `..`. Git consults that setting on a bundle only from 2.46; an older one accepts it and checks nothing, so a run that says nothing looks exactly like one that checked. Git also refuses a malformed date or author line in old history. `restore.sh` has the settings that turn those into warnings.
 
-The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must not trust, below. It does not check digests either: compare `sha256sum` output against the manifest manually, or use `rad-backup verify`. Drop `age -d` for a plaintext archive. `restore.sh` inside the archive is this loop, for every repository.
+The loop leaves `repos/<rid>.config` alone on purpose; see what a reader must not trust, below. It does not check digests either: compare `sha256sum` output against the manifest manually, or use `rad-backup verify`. Drop `age -d` for a plaintext archive. `restore.sh` inside the archive is this loop, for every repository. Before you start a node on the result, follow step 4 of `RESTORE.md`, and delete the extracted folder when you are done.
 
 ## Move codes
 

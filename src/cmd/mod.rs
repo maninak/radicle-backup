@@ -344,6 +344,8 @@ pub fn resolve_archive(ctx: &Ctx, given: Option<&Path>) -> Result<PathBuf> {
     Ok(archive.path)
 }
 
+const SCRATCH_PREFIX: &str = ".rad-backup-";
+
 /// A directory for working files, removed when it goes out of scope.
 ///
 /// Database snapshots and git bundles become files here first, because tar needs a size before
@@ -353,6 +355,7 @@ pub fn resolve_archive(ctx: &Ctx, given: Option<&Path>) -> Result<PathBuf> {
 /// that unpacks the key uses [`beside_the_home`] instead.
 pub struct Scratch {
     path: PathBuf,
+    watch: crate::leftover::Watch,
 }
 
 /// Where work that unpacks or bundles the key goes: `--temp-dir` when given, else beside the
@@ -364,7 +367,14 @@ pub fn beside_the_home(temp_dir: Option<&Path>, home: &Path) -> Result<PathBuf> 
     if let Some(dir) = temp_dir {
         return Ok(dir.to_path_buf());
     }
+    // A link leads to where the key is, and a home that is a mount has another disk beside it.
+    // Windows would answer with a path that git cannot open.
+    #[cfg(unix)]
+    let home = &home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     match home.parent() {
+        Some(parent) if crate::perms::same_device(home, parent) == Some(false) => {
+            Ok(home.to_path_buf())
+        }
         Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
         // A relative home of one component, `.` included, works in the current directory
         Some(_) => Ok(PathBuf::from(".")),
@@ -407,7 +417,9 @@ pub fn create_for_the_key(parent: &Path, temp_dir_given: bool) -> Result<Scratch
 
 impl Scratch {
     pub fn create(parent: &Path) -> Result<Self> {
-        let path = parent.join(format!(".rad-backup-{}", std::process::id()));
+        // What is left needs a decision only from a restore, which looks for itself
+        let _ = crate::leftover::sweep(parent);
+        let path = parent.join(format!("{SCRATCH_PREFIX}{}", std::process::id()));
         // The directory is owner-only from creation and never reused, because its name holds
         // a guessable pid and a directory someone else made first would expose its contents.
         // A leftover from a crashed run with this pid is refused too, so the error names it.
@@ -418,11 +430,24 @@ impl Scratch {
             ),
             other => other,
         })?;
-        Ok(Self { path })
+        let watch = crate::leftover::Watch::over(&path);
+        Ok(Self { path, watch })
     }
 
     pub fn path_of(&self, name: &str) -> PathBuf {
         self.path.join(name)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether a path is a directory with the name a run gives its working directory.
+    pub fn is_one(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX))
+            && path.is_dir()
+            && !crate::home::is_a_link(path)
     }
 }
 
@@ -437,6 +462,7 @@ impl Drop for Scratch {
                 self.path.display()
             );
         }
+        self.watch.done();
     }
 }
 
@@ -480,6 +506,21 @@ mod tests {
         sink.write_all(b"secret").expect("plaintext is writable");
         sink.finish().expect("sink finishes");
         path
+    }
+
+    /// Unpacked on another disk, the key stays readable there after its files are deleted.
+    #[test]
+    #[cfg(unix)]
+    fn working_files_stay_on_the_disk_that_holds_the_home() {
+        let scratch = crate::key::tests::TestScratch::create("beside-the-home");
+        let disk = scratch.path_of("disk");
+        std::fs::create_dir_all(disk.join("home")).expect("scratch is writable");
+        let link = scratch.path_of("link");
+        std::os::unix::fs::symlink(disk.join("home"), &link).expect("scratch takes links");
+        let beside = |home: &Path| beside_the_home(None, home).expect("there is a folder");
+        assert_eq!(beside(&link), disk.canonicalize().expect("it exists"));
+        // A mount point on Linux and macOS
+        assert_eq!(beside(Path::new("/dev")), Path::new("/dev"));
     }
 
     /// The mark is factor 8 alone, and the text as typed is tried when it reads as no code, so

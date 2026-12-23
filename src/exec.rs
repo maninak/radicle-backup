@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::error::{Error, Result};
+use crate::home::Home;
+use crate::key::SecretKey;
 
 /// The passphrases a child process may inherit.
 ///
@@ -30,10 +32,13 @@ pub struct Spoken {
 }
 
 /// A program to spawn, with the Radicle home and passphrases its environment carries.
+#[derive(Clone)]
 pub struct Tool {
     program: OsString,
     home: Option<PathBuf>,
     secrets: Secrets,
+    /// The Radicle key's passphrase as the user typed it, when the environment has none
+    key_passphrase: Option<zeroize::Zeroizing<String>>,
 }
 
 /// The result of a yes-or-no probe.
@@ -64,6 +69,14 @@ pub fn rad_missing(rad_override: Option<&OsStr>) -> String {
     }
 }
 
+#[cfg(unix)]
+fn leave_the_group(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+#[cfg(not(unix))]
+fn leave_the_group(_command: &mut Command) {}
+
 impl Tool {
     /// `rad` pointed at the Radicle home `home`, honouring a `RAD` override.
     pub fn rad(home: &Path) -> Self {
@@ -71,15 +84,44 @@ impl Tool {
             program: rad_override_from_env().unwrap_or_else(|| OsString::from("rad")),
             home: Some(home.to_path_buf()),
             secrets: Secrets::Only(crate::crypt::Protects::RadicleKey),
+            key_passphrase: None,
+        }
+    }
+
+    /// Hands the program the Radicle key's passphrase, so that it does not ask for it.
+    pub fn with_key_passphrase(self, key_passphrase: Option<zeroize::Zeroizing<String>>) -> Self {
+        Self {
+            key_passphrase,
+            ..self
+        }
+    }
+
+    /// The same `rad`, to start the node with.
+    ///
+    /// The node decrypts its key with any `RAD_PASSPHRASE` it is given, and dies when that key has
+    /// no passphrase. So such a key's node gets none.
+    pub fn for_node_start(&self) -> Self {
+        let key = self
+            .home
+            .as_ref()
+            .map(|home| SecretKey::read(Home::at(home).secret_key()));
+        match key {
+            Some(Ok(key)) if !key.protection().is_encrypted() => Self {
+                secrets: Secrets::None,
+                key_passphrase: None,
+                ..self.clone()
+            },
+            _ => self.clone(),
         }
     }
 
     /// A program on PATH, with no Radicle home and no passphrase.
-    pub fn on_path(program: &str) -> Self {
+    pub fn on_path(program: impl AsRef<OsStr>) -> Self {
         Self {
-            program: OsString::from(program),
+            program: program.as_ref().to_os_string(),
             home: None,
             secrets: Secrets::None,
+            key_passphrase: None,
         }
     }
 
@@ -89,6 +131,7 @@ impl Tool {
             program: std::env::var_os("GIT").unwrap_or_else(|| OsString::from("git")),
             home: None,
             secrets: Secrets::None,
+            key_passphrase: None,
         }
     }
 
@@ -202,6 +245,24 @@ impl Tool {
         Ok(status.success())
     }
 
+    /// Starts the program with a pipe on its stdin and returns without waiting for it.
+    ///
+    /// It gets a process group of its own, so Ctrl-C in the terminal ends this process and not
+    /// that one.
+    pub fn waiting<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<std::process::Child> {
+        let mut command = self.command(args);
+        leave_the_group(&mut command);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| Error::Spawn {
+                program: self.program.to_string_lossy().into_owned(),
+                source,
+            })
+    }
+
     pub fn is_available(&self) -> bool {
         // The probe goes through `command`, so a shimmed `git` cannot read a passphrase
         // from its environment
@@ -224,12 +285,17 @@ impl Tool {
         cmd.env("GIT_PAGER", "cat");
         cmd.env("GIT_CONFIG_NOSYSTEM", "1");
         cmd.env("GIT_TERMINAL_PROMPT", "0");
+        // It colours output through a pipe, and the codes split the lines this tool reads
+        cmd.env_remove("CLICOLOR_FORCE");
         // Walking `Protects` scrubs a secret added to that enum with no second list to update
         for protects in crate::crypt::Protects::all() {
             if self.secrets == Secrets::Only(protects) {
                 continue;
             }
             cmd.env_remove(protects.env());
+        }
+        if let Some(passphrase) = &self.key_passphrase {
+            cmd.env(crate::crypt::KEY_PASSPHRASE_ENV, passphrase.as_str());
         }
         cmd
     }

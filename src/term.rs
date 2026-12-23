@@ -71,40 +71,40 @@ impl Term {
     }
 
     pub fn headline(&self, text: &str) {
-        self.narrate(&self.bold(text));
+        self.narrate(&self.bold(&visible(text)));
     }
 
     pub fn step(&self, text: &str) {
-        self.narrate(&format!("{} {text}", self.dim("·")));
+        self.narrate(&format!("{} {}", self.dim("·"), visible(text)));
     }
 
     pub fn ok(&self, text: &str) {
-        self.narrate(&format!("{} {text}", self.paint("32", "✓")));
+        self.narrate(&format!("{} {}", self.paint("32", "✓"), visible(text)));
     }
 
     pub fn fail(&self, text: &str) {
-        self.always(&format!("{} {text}", self.paint("31", "✗")));
+        self.always(&format!("{} {}", self.paint("31", "✗"), visible(text)));
     }
 
     pub fn warn(&self, text: &str) {
-        self.always(&format!("{} {text}", self.paint("33", "!")));
+        self.always(&format!("{} {}", self.paint("33", "!"), visible(text)));
     }
 
     /// Marks a question that could not be answered, apart from the neutral `·` of a check that
     /// passed. Never swallowed, because an unanswerable check is a diagnostic.
     pub fn unknown(&self, text: &str) {
-        self.always(&format!("{} {text}", self.dim("?")));
+        self.always(&format!("{} {}", self.dim("?"), visible(text)));
     }
 
     /// A hint attached to a step that went fine, which `--quiet` drops.
     pub fn hint(&self, text: &str) {
-        self.narrate(&self.dim(&format!("  {text}")));
+        self.narrate(&self.dim(&format!("  {}", visible(text))));
     }
 
     /// The lines under a `warn` or a `fail` that say which repositories are at risk, what to
     /// run next or where to look. Printed like a hint and never swallowed by `--quiet`.
     pub fn detail(&self, text: &str) {
-        self.always(&self.dim(&format!("  {text}")));
+        self.always(&self.dim(&format!("  {}", visible(text))));
     }
 
     pub fn blank(&self) {
@@ -135,6 +135,11 @@ impl Term {
     /// indistinguishable from a whole one. A closed pipe is not an error, since `| head`
     /// closes it on purpose.
     pub fn print(&self, line: &str) -> Result<()> {
+        self.print_as_is(&visible(line))
+    }
+
+    /// Prints text of several lines that this program put together itself.
+    pub fn print_as_is(&self, line: &str) -> Result<()> {
         let mut stdout = io::stdout();
         match writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
             Ok(()) => Ok(()),
@@ -144,7 +149,16 @@ impl Term {
     }
 
     pub fn print_json(&self, value: &serde_json::Value) -> Result<()> {
-        self.print(&serde_json::to_string_pretty(value)?)
+        // serde escapes the control characters below U+0020 and no others. What is left can only
+        // be inside a string, where JSON takes this spelling.
+        let mut spelled = String::new();
+        for c in serde_json::to_string_pretty(value)?.chars() {
+            match c {
+                '\u{7f}'..='\u{9f}' => spelled.push_str(&format!("\\u{:04x}", u32::from(c))),
+                c => spelled.push(c),
+            }
+        }
+        self.print_as_is(&spelled)
     }
 
     pub fn is_interactive(&self) -> bool {
@@ -161,7 +175,7 @@ impl Term {
             return Ok(false);
         }
         let mut stderr = io::stderr();
-        write!(stderr, "{question} [y/N] ").map_err(Error::PathlessIo)?;
+        write!(stderr, "{} [y/N] ", visible(question)).map_err(Error::PathlessIo)?;
         stderr.flush().map_err(Error::PathlessIo)?;
 
         let mut answer = String::new();
@@ -170,6 +184,24 @@ impl Term {
             .map_err(Error::PathlessIo)?;
         Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
     }
+}
+
+/// Text as a terminal can show it without obeying it.
+///
+/// Names and errors can come from an archive or another node. A control character in one could
+/// repaint what was printed, so each is spelled out. A new line stays, because what git and rad
+/// say has several, and is indented so that it reads as the rest of the line above it.
+pub fn visible(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push_str("\n    "),
+            '\t' => shown.push(c),
+            c if c.is_control() => shown.extend(c.escape_default()),
+            c => shown.push(c),
+        }
+    }
+    shown
 }
 
 /// Renders a byte count in the largest binary unit that keeps a whole part.
@@ -217,6 +249,11 @@ pub fn shortlist<S: AsRef<str>>(ids: impl IntoIterator<Item = S>) -> String {
 /// The verb that agrees with a count, so no line reads "1 of 3 are in no archive".
 pub fn is_or_are(n: usize) -> &'static str {
     if n == 1 { "is" } else { "are" }
+}
+
+/// Quotes `text` as one word for a POSIX shell.
+pub fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Whole days between two instants, negative when `from` is ahead of `to`.

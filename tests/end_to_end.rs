@@ -91,6 +91,15 @@ impl Fixture {
         );
     }
 
+    /// Leaves the home's key on disk without a passphrase.
+    #[cfg(unix)]
+    fn unlock_key(&self) {
+        let seed = zeroize::Zeroizing::new([0u8; 32]);
+        let key = radicle_backup::key::openssh_from_seed(&seed, None).expect("it encodes");
+        std::fs::write(self.home().join("keys/radicle"), key.as_bytes()).expect("it is writable");
+        std::fs::write(self.path("unlocked"), "").expect("it is writable");
+    }
+
     fn write_config(&self) {
         let config = r#"{"node":{"alias":"fixture","network":"main"},"cli":{"hints":true}}"#;
         std::fs::write(self.home().join("config.json"), config).expect("config is writable");
@@ -218,6 +227,7 @@ impl Fixture {
                 "user.name=fixture",
                 "commit",
                 "--quiet",
+                "--allow-empty",
                 "-m",
                 "second",
             ],
@@ -260,7 +270,7 @@ ls)
 inspect)
 	[ "$3" = "--identity" ] || exit 1
 	printf '%s
-' '{{"payload":{{"xyz.radicle.project":{{"name":"stub"}}}},"delegates":["did:key:{DID}"],"visibility":{{"type":"{visibility}"}}}}'
+' '{{"payload":{{"xyz.radicle.project":{{"name":"stub"}}}},"delegates":["{DID}"],"visibility":{{"type":"{visibility}"}}}}'
 	;;
 cob|issue|patch) echo "$*" >> '{calls}' ;;
 *)
@@ -311,12 +321,15 @@ fn run_piping(mut command: Command, input: &str) -> Output {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("rad-backup starts");
-    child
+    let written = child
         .stdin
         .as_mut()
         .expect("stdin is piped")
-        .write_all(format!("{input}\n").as_bytes())
-        .expect("stdin is writable");
+        .write_all(format!("{input}\n").as_bytes());
+    // A run that refuses before it reads may have closed the pipe already
+    if let Err(e) = written {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().expect("rad-backup finishes")
 }
 
@@ -446,9 +459,9 @@ fn assert_checks_failed(ran: &Output, what: &str) {
     );
 }
 
-/// A restore with `--no-sync` exits `0`, and the same restore without it exits `3`.
+/// `--no-sync` restores without a network, and what nobody compared is no all-clear.
 #[test]
-fn a_comparison_that_was_declined_is_not_a_comparison_that_failed() {
+fn a_restore_that_declined_the_comparison_does_not_send_the_user_to_start_the_node() {
     let fixture = Fixture::create("declined-comparison");
     let backups = fixture.path("backups");
 
@@ -465,21 +478,1347 @@ fn a_comparison_that_was_declined_is_not_a_comparison_that_failed() {
     assert_success(&ran, "taking a full backup");
     let archive = only_archive(&backups);
 
-    let asked = fixture.path("asked");
-    let ran = fixture.run(&["restore", "--yes", &archive.to_string_lossy()], &asked);
-    assert_checks_failed(&ran, "a restore whose comparison could not run");
-
     let declined = fixture.path("declined");
     let ran = fixture.run(
         &["restore", "--yes", "--no-sync", &archive.to_string_lossy()],
         &declined,
     );
-    assert_success(&ran, "a restore whose comparison was declined");
+    assert_checks_failed(&ran, "a restore that compared nothing");
+    assert!(!stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
     assert!(
         declined.join("keys/radicle").is_file(),
         "the identity came back whichever way the comparison went: {}",
         stderr(&ran)
     );
+}
+
+/// Seeds for a restore to ask, each a folder of the repositories it holds, behind a stub `rad`.
+/// A seed with a file `damaged` in its folder announces what it holds and fails to hand it over,
+/// one with a file `hangs` takes longer than a test waits, and one with a file `drops` goes away
+/// during a fetch and is back after it, when `rad` has connected to another one meanwhile.
+///
+/// `rad sync` clones from the seed it names and never updates a repository already there, which
+/// is what a node does with the user's own refs. It says "Fetched from" for both. The node is
+/// connected to every seed its config names, and just before a sync it fetches the repository by
+/// itself from the first of them that has it, as rad 1.10.3 may at any moment. When the seed
+/// named fails, `rad` connects to the other seeds that announce the repository and fetches from
+/// them, unless the config allows one connection. The stub cannot listen on a socket, so a thread of the test does it
+/// while the stub's node is up.
+#[cfg(unix)]
+struct Network<'a> {
+    fixture: &'a Fixture,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    listener: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl<'a> Network<'a> {
+    fn of(fixture: &'a Fixture) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::Ordering;
+
+        let bin = fixture.path("bin");
+        std::fs::create_dir_all(&bin).expect("the stub directory is creatable");
+        std::fs::create_dir_all(fixture.path("seeds")).expect("the seeds are creatable");
+        std::fs::write(
+            fixture.path("identity"),
+            format!(r#"{{"delegates":["{DID}"],"visibility":{{"type":"public"}}}}"#),
+        )
+        .expect("the identity document is writable");
+        let script = format!(
+            r#"#!/bin/sh
+root='{}'
+[ -z "$CLICOLOR_FORCE" ] || exit 1
+connected() {{ cat "$RAD_HOME/config.json" "$RAD_HOME/dialled" 2>/dev/null | grep -o 'z6Mk[A-Z]@' | tr -d @ | sort -u; }}
+hands_over() {{
+	[ -d "$root/seeds/$1/$z" ] && [ ! -e "$root/seeds/$1/damaged" ] || return 1
+	[ -e "$copy" ] || cp -R "$root/seeds/$1/$z" "$copy"
+}}
+case "$1 $2" in
+"--version ") cat "$root/version" 2>/dev/null || echo "rad 1.10.3" ;;
+"node start")
+	# rad prompts at /dev/tty, whatever its stdin and stderr are, and an empty value is no answer.
+	# Its node decrypts the key with any passphrase it is given, and dies when the key has none
+	if [ -e "$root/unlocked" ]; then
+		[ -z "$RAD_PASSPHRASE" ] || exit 1
+	elif [ -z "$RAD_PASSPHRASE" ]; then
+		(: < /dev/tty) 2>/dev/null && touch "$root/asked-unseen"
+		echo "✗ Error: A passphrase is required"
+		exit 1
+	fi
+	[ ! -e "$root/appears" ] || cp -R "$root/appears" "$(cat "$root/appears-at")"
+	[ -z "$(ls "$RAD_HOME/storage")" ] || touch "$root/started-over-a-copy"
+	touch "$root/up"
+	# rad returns once the node answers
+	until [ -S "$root/s" ]; do sleep 0.01; done
+	;;
+"node stop") rm "$root/up" ;;
+"node status") for seed in $(connected); do echo "│ $seed ✓"; done ;;
+"seed rad:"*) [ "$3 $4" = "--scope all" ] ;;
+"issue cache" | "patch cache") [ -n "$RAD_PASSPHRASE" ] || {{ echo "✗ Error: no ssh-agent"; exit 1; }} ;;
+"inspect rad:"*) cat "$root/identity-${{2#rad:}}" 2>/dev/null || cat "$root/identity" ;;
+"sync rad:"*)
+	z=${{2#rad:}}
+	copy=$RAD_HOME/storage/$z
+	echo "$2 $3 $4 $5" >> "$root/told"
+	for seed in $(connected); do hands_over "$seed" && break; done
+	[ ! -e "$root/seeds/$5/drops" ] || echo "z6MkZ@" >> "$RAD_HOME/dialled"
+	if [ -e "$root/seeds/$5/hangs" ]; then
+		touch "$root/asked"
+		sleep 5
+	elif [ -e "$root/seeds/$5/damaged" ]; then
+		why="gix fetch error: Could not decode server reply"
+	elif hands_over "$5"; then
+		echo "🌱 Fetched from $5"
+		exit 0
+	else
+		why="an I/O error occurred during the fetch handshake (connection reset)"
+	fi
+	grep -q '"outbound":1}}' "$RAD_HOME/config.json" || for seed in $(ls "$root/seeds"); do
+		hands_over "$seed" && echo "$seed@" >> "$RAD_HOME/dialled" && echo "🌱 Fetched from $seed"
+	done
+	echo "✗ Error: $5: $why"
+	;;
+"node routing")
+	for held in "$root"/seeds/*/"${{4#rad:}}"; do
+		[ -d "$held" ] || continue
+		seed=${{held%/*}}
+		echo "{{\"rid\":\"$4\",\"nid\":\"${{seed##*/}}\"}}"
+	done
+	;;
+esac
+"#,
+            fixture.root.display()
+        );
+        let rad = bin.join("rad");
+        std::fs::write(&rad, script).expect("the stub is writable");
+        std::fs::set_permissions(&rad, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub is executable");
+
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (up, socket) = (fixture.path("up"), fixture.path("s"));
+        let listener = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                let mut listening = None;
+                while !done.load(Ordering::Relaxed) {
+                    if up.exists() != listening.is_some() {
+                        let _ = std::fs::remove_file(&socket);
+                        listening = up.exists().then(|| {
+                            std::os::unix::net::UnixListener::bind(&socket).expect("it binds")
+                        });
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        });
+        Self {
+            fixture,
+            done,
+            listener: Some(listener),
+        }
+    }
+
+    /// Gives the seed `name` the repository as the fixture's home holds it now, and names the
+    /// seed in the home's config.
+    fn seed(&self, name: &str) {
+        let to = self.fixture.path("seeds").join(name);
+        std::fs::create_dir_all(&to).expect("the seed is creatable");
+        let from = self.fixture.home().join("storage").join(RID);
+        let ran = Command::new("cp").arg("-R").arg(from).arg(to).output();
+        assert_success(&ran.expect("cp runs"), "copying the repository to a seed");
+
+        let path = self.fixture.home().join("config.json");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("it is readable"))
+                .expect("it is JSON");
+        let seeds = &mut config["preferredSeeds"];
+        if seeds.is_null() {
+            *seeds = serde_json::json!([]);
+        }
+        let entry = serde_json::json!(format!("{name}@127.0.0.1:1"));
+        seeds.as_array_mut().expect("it is a list").push(entry);
+        std::fs::write(&path, config.to_string()).expect("the config is writable");
+    }
+
+    fn restore(&self, archive: &Path, home: &Path) -> Output {
+        let ran = self
+            .command(archive, home)
+            .output()
+            .expect("rad-backup runs");
+        assert!(
+            !self.fixture.path("started-over-a-copy").exists(),
+            "a node started over a stored copy signs it again: {}",
+            stderr(&ran)
+        );
+        ran
+    }
+
+    fn command(&self, archive: &Path, home: &Path) -> Command {
+        let mut command = self
+            .fixture
+            .command(&["restore", "--yes", &archive.to_string_lossy()], home);
+        command
+            .env("RAD", self.fixture.path("bin/rad"))
+            .env("RAD_SOCKET", self.fixture.path("s"))
+            // rad obeys it through a pipe, and nobody can read its coloured answers
+            .env("CLICOLOR_FORCE", "1");
+        command
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Network<'_> {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+
+/// Takes a full backup of the fixture's home.
+#[cfg(unix)]
+fn full_backup(fixture: &Fixture) -> PathBuf {
+    let backups = fixture.path("backups");
+    let output = backups.to_string_lossy().into_owned();
+    let ran = fixture.run(
+        &["--tier", "full", "--output", &output, "--yes"],
+        &fixture.home(),
+    );
+    assert_success(&ran, "taking a full backup");
+    only_archive(&backups)
+}
+
+/// Takes a full backup and packs it again after `plant` rewrote what it holds.
+#[cfg(unix)]
+fn planted_backup(fixture: &Fixture, plant: impl FnOnce(&Path)) -> PathBuf {
+    let backups = fixture.path("plain-backups");
+    let output = backups.to_string_lossy().into_owned();
+    let args = [
+        "--tier",
+        "full",
+        "--plaintext",
+        "--output",
+        &output,
+        "--yes",
+    ];
+    assert_success(&fixture.run(&args, &fixture.home()), "taking a backup");
+    repack_with(fixture, &only_archive(&backups), plant)
+}
+
+/// Rewrites the manifest of an extracted archive.
+#[cfg(unix)]
+fn edit_manifest(extracted: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = extracted.join("manifest.json");
+    let text = std::fs::read_to_string(&path).expect("the manifest is readable");
+    let mut manifest = serde_json::from_str(&text).expect("the manifest parses");
+    edit(&mut manifest);
+    std::fs::write(&path, manifest.to_string()).expect("the manifest is writable");
+}
+
+/// The commit at the tip of the fixture identity's signed refs in a home's repository.
+#[cfg(unix)]
+fn signed_head(home: &Path) -> String {
+    let node_id = DID.trim_start_matches("did:key:");
+    let storage = home.join("storage").join(RID);
+    git(
+        &[
+            "--git-dir",
+            &storage.to_string_lossy(),
+            "rev-parse",
+            &format!("refs/namespaces/{node_id}/refs/rad/sigrefs"),
+        ],
+        home,
+    )
+}
+
+/// The ref [`push_a_draft`] writes, in the namespace of another peer.
+#[cfg(unix)]
+const DRAFT: &str = "refs/namespaces/z6MkX/refs/heads/draft";
+
+/// Adds a commit under [`DRAFT`] to the home's repository, and returns its id.
+#[cfg(unix)]
+fn push_a_draft(fixture: &Fixture) -> String {
+    let work = fixture.path("work");
+    let storage = fixture.home().join("storage").join(RID);
+    let author = ["-c", "user.email=f@example.com", "-c", "user.name=f"];
+    let commit = ["commit-tree", "-m", "draft", "HEAD^{tree}"];
+    let draft = git(&[&author[..], &commit[..]].concat(), &work);
+    let refspec = format!("{}:{DRAFT}", draft.trim());
+    git(
+        &["push", "--quiet", &storage.to_string_lossy(), &refspec],
+        &work,
+    );
+    draft
+}
+
+/// The network has moved past the archive, so the network's copy comes back. The one commit
+/// only the archive holds is kept in a file, because nothing else has it.
+#[test]
+#[cfg(unix)]
+fn a_restore_takes_the_networks_newer_copy_and_keeps_what_only_the_archive_holds() {
+    let fixture = Fixture::create("network-newer");
+    let network = Network::of(&fixture);
+    let storage = fixture.home().join("storage").join(RID);
+    let storage = storage.to_string_lossy();
+    let work = fixture.path("work");
+    // A seed that lags is asked first, and has to give way to the current one. Only it holds the
+    // other repository, so asking the current one for that must not bring the lagging one back
+    network.seed("z6MkA");
+    copy_repository(&fixture.home().join("storage"));
+    copy_repository(&fixture.path("seeds/z6MkA"));
+    let only_archived = push_a_draft(&fixture);
+    network.seed("z6MkB");
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkB")).expect("the seed is removable");
+    let archive = full_backup(&fixture);
+    git(&["--git-dir", &storage, "update-ref", "-d", DRAFT], &work);
+    fixture.advance();
+    network.seed("z6MkB");
+
+    let home = fixture.path("restored");
+    let ran = network.restore(&archive, &home);
+
+    assert_success(&ran, "a restore that found newer work");
+    assert_eq!(signed_head(&home), signed_head(&fixture.home()));
+    let kept = collect(&home.join("kept-by-restore"));
+    assert_eq!(kept.len(), 1, "{}", stderr(&ran));
+    assert!(
+        stderr(&ran).contains(&kept[0].display().to_string()),
+        "{}",
+        stderr(&ran)
+    );
+    let held = git(&["bundle", "list-heads", &kept[0].to_string_lossy()], &work);
+    assert!(held.contains(only_archived.trim()), "{held}");
+
+    // The same with a key that has no passphrase, while `RAD_PASSPHRASE` is set
+    fixture.unlock_key();
+    std::fs::remove_dir_all(fixture.path("backups")).expect("it is removable");
+    let ran = network.restore(&full_backup(&fixture), &fixture.path("unlocked-home"));
+    assert_success(&ran, "a restore of a key without a passphrase");
+}
+
+/// Copies the fixture's repository in `storage` under an id that comes before its own.
+#[cfg(unix)]
+fn copy_repository(storage: &Path) {
+    let copy = storage.join("z2gyMgX1tmZJ3DGUjEZ4XjNdTG1mD");
+    let ran = Command::new("cp")
+        .arg("-R")
+        .args([storage.join(RID), copy])
+        .output();
+    assert_success(&ran.expect("cp runs"), "adding a repository");
+}
+
+/// The files directly inside a directory.
+#[cfg(unix)]
+fn collect(directory: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(directory)
+        .expect("the directory is listable")
+        .map(|entry| entry.expect("the entry is readable").path())
+        .collect()
+}
+
+/// A seed that lags cannot say whether another holds newer work, and the start of a node on this
+/// copy would sign it again.
+#[test]
+#[cfg(unix)]
+fn an_archive_ahead_of_the_only_seed_that_answers_is_no_all_clear() {
+    let fixture = Fixture::create("network-lags");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    fixture.advance();
+    let archive = full_backup(&fixture);
+
+    let home = fixture.path("restored");
+    let ran = network.restore(&archive, &home);
+
+    assert_checks_failed(&ran, "a restore no node could confirm");
+    assert_eq!(signed_head(&home), signed_head(&fixture.home()));
+    let said = stderr(&ran);
+    assert!(!said.contains("missing here"), "an all-clear: {said}");
+    assert!(said.contains("before you start the node"), "{said}");
+}
+
+/// One seed agrees with the archive. Another that lacks the repository changes nothing, and one
+/// that holds it and hands nothing over may have newer work.
+#[test]
+#[cfg(unix)]
+fn a_seed_that_gave_no_answer_costs_the_all_clear_and_one_without_the_repository_does_not() {
+    let fixture = Fixture::create("network-silent");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    network.seed("z6MkB");
+    let archive = full_backup(&fixture);
+    let seed = fixture.path("seeds/z6MkB");
+
+    std::fs::write(seed.join("damaged"), b"").expect("the seed is writable");
+    let ran = network.restore(&archive, &fixture.path("unsure"));
+    assert_checks_failed(&ran, "a restore one seed gave no answer to");
+    let said = stderr(&ran);
+    assert!(!said.contains("rad node start"), "{said}");
+    assert!(
+        said.contains(&format!("rad:{RID}: no answer from z6MkB")),
+        "{said}"
+    );
+
+    std::fs::remove_file(seed.join("damaged")).expect("it is removable");
+    std::fs::remove_dir_all(seed.join(RID)).expect("it is removable");
+    let ran = network.restore(&archive, &fixture.path("sure"));
+    assert_success(&ran, "a restore every seed answered");
+    assert!(stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
+}
+
+/// Most public repositories are announced by some node outside the config, and a warning every
+/// restore gives is one nobody reads.
+#[test]
+#[cfg(unix)]
+fn a_node_outside_the_config_is_a_note_when_one_inside_is_as_new_as_the_archive() {
+    let fixture = Fixture::create("network-noted");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    network.seed("z6MkB");
+
+    for home in ["it-agrees", "it-is-newer"] {
+        let ran = network.restore(&archive, &fixture.path(home));
+        assert_success(&ran, home);
+        let said = stderr(&ran);
+        assert!(said.contains("rad node start"), "{home}: {said}");
+        assert!(said.contains("goes unseen"), "{home}: {said}");
+        assert!(said.contains("name them: z6MkB"), "{home}: {said}");
+        fixture.advance();
+        std::fs::remove_dir_all(fixture.path("seeds/z6MkA").join(RID)).expect("it is removable");
+        network.seed("z6MkA");
+    }
+}
+
+/// Without a copy as new as the archive's, the node the restore did not ask may be the only one
+/// with the newest work.
+#[test]
+#[cfg(unix)]
+fn a_node_outside_the_config_costs_the_all_clear_when_none_inside_is_as_new_as_the_archive() {
+    let fixture = Fixture::create("network-elsewhere");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    fixture.advance();
+    let archive = full_backup(&fixture);
+    network.seed("z6MkB");
+    let seed = fixture.path("seeds/z6MkA");
+
+    for home in ["it-is-older", "it-gives-no-answer", "it-has-none"] {
+        match home {
+            "it-gives-no-answer" => std::fs::write(seed.join("damaged"), b""),
+            "it-has-none" => std::fs::remove_dir_all(&seed),
+            _ => Ok(()),
+        }
+        .expect("the seed is writable");
+        let ran = network.restore(&archive, &fixture.path(home));
+        assert_checks_failed(&ran, home);
+        let said = stderr(&ran);
+        assert!(!said.contains("rad node start"), "{home}: {said}");
+        assert!(!said.contains("missing here"), "{home}: {said}");
+        assert!(said.contains("name them: z6MkB"), "{home}: {said}");
+        assert!(said.contains("not asked may have newer"), "{home}: {said}");
+    }
+}
+
+/// With a second node connected nothing says whose copy came, and `rad` names the one it was
+/// told to ask either way.
+#[test]
+#[cfg(unix)]
+fn a_copy_that_came_while_another_node_was_connected_is_no_answer() {
+    let fixture = Fixture::create("network-drops");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    std::fs::write(fixture.path("seeds/z6MkA/drops"), b"").expect("the seed is writable");
+
+    let ran = network.restore(&archive, &fixture.path("restored"));
+
+    assert_checks_failed(&ran, "a restore whose only seed dropped");
+    let said = stderr(&ran);
+    assert!(!said.contains("rad node start"), "{said}");
+    assert!(said.contains("no answer from z6MkA"), "{said}");
+}
+
+/// A node learns a private repository's id by being asked for it. One that may have it and hands
+/// nothing over may still hold newer work, because no node lists a private repository.
+#[test]
+#[cfg(unix)]
+fn a_private_repository_is_asked_of_the_nodes_allowed_to_have_it_and_no_other() {
+    let fixture = Fixture::create("network-private");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    network.seed("z6MkB");
+    // A public repository beside it, so both nodes are connected and asked for something
+    copy_repository(&fixture.home().join("storage"));
+    let archived_with = |allowed: &str| {
+        let _ = std::fs::remove_dir_all(fixture.path("backups"));
+        std::fs::write(
+            fixture.path(&format!("identity-{RID}")),
+            format!(
+                r#"{{"delegates":["{DID}"],"visibility":{{"type":"private","allow":[{allowed}]}}}}"#
+            ),
+        )
+        .expect("the identity document is writable");
+        full_backup(&fixture)
+    };
+    let told = || -> Vec<String> {
+        let told = std::fs::read_to_string(fixture.path("told")).unwrap_or_default();
+        assert!(told.contains("mD --fetch --seed z6MkB"), "{told}");
+        let of_private = told.lines().filter_map(|line| line.strip_prefix("rad:"));
+        of_private
+            .filter_map(|line| line.strip_prefix(RID))
+            .map(str::to_string)
+            .collect()
+    };
+
+    let archive = archived_with("");
+    let ran = network.restore(&archive, &fixture.path("nobody"));
+    assert_checks_failed(&ran, "a restore that could ask no node");
+    assert_eq!(told(), Vec::<String>::new());
+    let said = stderr(&ran);
+    assert!(
+        said.contains("was allowed to have it when the archive was taken"),
+        "{said}"
+    );
+    assert!(!said.contains("may hold newer work"), "{said}");
+    // An allow list can have grown since the backup, so nothing here may say to start
+    assert!(!said.contains("rad node start"), "{said}");
+    assert!(said.contains("Checking a repository yourself"), "{said}");
+
+    let archive = archived_with(r#""did:key:z6MkC""#);
+    let ran = network.restore(&archive, &fixture.path("unnamed"));
+    assert_checks_failed(&ran, "a restore whose config names no allowed node");
+    let said = stderr(&ran);
+    assert!(said.contains("may hold newer work"), "{said}");
+
+    let archive = archived_with(r#""did:key:z6MkA""#);
+    let ran = network.restore(&archive, &fixture.path("allowed"));
+    assert_success(&ran, "a restore the allowed node confirmed");
+    assert_eq!(told(), [" --fetch --seed z6MkA"]);
+
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA").join(RID)).expect("it is removable");
+    let ran = network.restore(&archive, &fixture.path("silent"));
+    assert_checks_failed(&ran, "a restore the allowed node handed nothing over to");
+    assert_eq!(told(), [" --fetch --seed z6MkA"; 2]);
+}
+
+/// `asked`, run at a terminal of its own by `script`, with `redirect` after its arguments.
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn at_a_terminal(asked: &Command, redirect: &str) -> Command {
+    let words = std::iter::once(asked.get_program()).chain(asked.get_args());
+    let line: Vec<String> = words
+        .map(|word| format!("'{}'", word.to_string_lossy()))
+        .collect();
+    let mut command = Command::new("script");
+    let line = format!("{} {redirect}", line.join(" "));
+    command.args(["-qec", &line, "/dev/null"]);
+    take_environment(&mut command, asked);
+    command.env("SHELL", "/bin/sh");
+    command
+}
+
+/// The identity is installed without git, so the way to finish needs `--force`.
+#[test]
+#[cfg(unix)]
+fn a_restore_without_git_can_be_finished_the_way_it_says() {
+    let fixture = Fixture::create("no-git");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+
+    let mut without = network.command(&archive, &home);
+    let ran = without.env("GIT", "/nonexistent/git").output();
+    let said = stderr(&ran.expect("rad-backup runs"));
+    assert!(
+        said.contains("install git, then run this restore again with --force"),
+        "{said}"
+    );
+
+    let mut again = network.command(&archive, &home);
+    let ran = again.arg("--force").output().expect("rad-backup runs");
+    assert_success(&ran, "the restore run again with git");
+    assert_eq!(signed_head(&home), signed_head(&fixture.home()));
+}
+
+/// Runs `asked` at a terminal without a passphrase and with its stderr in a file, and returns the
+/// exit status and what the file says.
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn logged_at_a_terminal(fixture: &Fixture, asked: &Command) -> (Option<i32>, String) {
+    let log = fixture.path("log");
+    let mut command = at_a_terminal(asked, &format!("2>'{}'", log.display()));
+    command.env_remove("RAD_PASSPHRASE");
+    let ran = run_piping(command, "");
+    let said = std::fs::read_to_string(&log).expect("the log is readable");
+    (ran.status.code(), said)
+}
+
+/// `asked`, run in a session with no terminal, as cron and systemd run it.
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn without_a_terminal(asked: &Command) -> Command {
+    let mut command = Command::new("setsid");
+    command
+        .arg("--wait")
+        .arg(asked.get_program())
+        .args(asked.get_args());
+    take_environment(&mut command, asked);
+    command
+}
+
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn take_environment(command: &mut Command, from: &Command) {
+    for (name, value) in from.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+}
+
+/// A comparison takes minutes, long enough for a second restore to fill the same home.
+#[test]
+#[cfg(unix)]
+fn a_restore_leaves_alone_a_home_that_filled_while_it_ran() {
+    let fixture = Fixture::create("network-collides");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+    let appears = fixture.path("appears");
+    std::fs::create_dir_all(appears.join("keys")).expect("it is creatable");
+    std::fs::write(appears.join("keys/radicle"), "another key").expect("it is writable");
+    std::fs::write(
+        fixture.path("appears-at"),
+        home.to_string_lossy().as_bytes(),
+    )
+    .expect("it is writable");
+
+    let ran = network.restore(&archive, &home);
+
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    let key = std::fs::read_to_string(home.join("keys/radicle")).expect("it is readable");
+    assert_eq!(key, "another key", "{}", stderr(&ran));
+    assert!(!home.join("config.json").exists(), "{}", stderr(&ran));
+}
+
+/// Without the key's passphrase nothing can be compared, and an archive installed all the same is
+/// one that nobody checked. `script` gives the run the terminal it asks at.
+#[test]
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn a_restore_asks_again_for_a_mistyped_passphrase_and_installs_nothing_without_the_right_one() {
+    let fixture = Fixture::create("network-typed");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let typing = |lines: &str, home: &Path| {
+        let mut command = at_a_terminal(&network.command(&archive, home), "");
+        command.env_remove("RAD_PASSPHRASE");
+        run_piping(command, lines)
+    };
+
+    let home = fixture.path("typed");
+    let ran = typing(&format!("\n{KEY_PASSPHRASE}"), &home);
+    assert_success(&ran, "a restore after one stray Enter");
+    let said = stdout(&ran);
+    assert!(said.contains("rad node start"), "{said}");
+    // The lists of issues and patches need the key too
+    assert!(!said.contains("will not show yet"), "{said}");
+
+    let home = fixture.path("mistyped");
+    let ran = typing("\nwrong\n", &home);
+    assert!(!ran.status.success(), "{}", stdout(&ran));
+    assert!(!home.exists(), "{}", stdout(&ran));
+
+    // rad takes an empty value for none and asks, on a screen this tool captures
+    let home = fixture.path("empty");
+    let mut command = at_a_terminal(&network.command(&archive, &home), "");
+    command.env("RAD_PASSPHRASE", "");
+    let ran = run_piping(command, KEY_PASSPHRASE);
+    assert_success(&ran, "a restore with an empty RAD_PASSPHRASE");
+    assert!(!fixture.path("asked-unseen").exists(), "{}", stdout(&ran));
+}
+
+/// With its stderr in a log, a restore has nobody to ask, and `rad` would ask at the terminal the
+/// run was started from, unseen, and wait for good. Under cron there is no such terminal.
+#[test]
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn a_restore_with_a_locked_key_and_nobody_to_ask_stops_before_it_writes() {
+    let fixture = Fixture::create("network-locked");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+    let stops = |status: Option<i32>, said: &str| {
+        assert_eq!(status, Some(4), "{said}");
+        assert!(!fixture.path("asked-unseen").exists(), "{said}");
+        assert!(!home.exists(), "{said}");
+        assert!(said.contains("RAD_PASSPHRASE"), "{said}");
+        assert!(said.contains("--no-sync"), "{said}");
+        // The home may have another passphrase by now
+        assert!(said.contains("the Radicle key in this archive"), "{said}");
+    };
+
+    let (status, said) = logged_at_a_terminal(&fixture, &network.command(&archive, &home));
+    stops(status, &said);
+
+    let mut command = without_a_terminal(&network.command(&archive, &home));
+    let ran = command.env_remove("RAD_PASSPHRASE").output();
+    let ran = ran.expect("setsid runs");
+    stops(ran.status.code(), &stderr(&ran));
+
+    // `rad` takes a wrong one without a question, and its node dies
+    let mut command = network.command(&archive, &home);
+    let ran = command.env("RAD_PASSPHRASE", "wrong").output();
+    let ran = ran.expect("rad-backup runs");
+    stops(ran.status.code(), &stderr(&ran));
+}
+
+/// A peer can break the network's copy for everyone, so the archive's comes back in its place.
+#[test]
+#[cfg(unix)]
+fn a_network_copy_that_cannot_be_installed_is_kept_and_the_archives_is_restored() {
+    let fixture = Fixture::create("network-broken");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let archived = signed_head(&fixture.home());
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    fixture.advance();
+    network.seed("z6MkA");
+    break_seed(&fixture);
+
+    let home = fixture.path("restored");
+    let ran = network.restore(&archive, &home);
+
+    assert_checks_failed(&ran, "a restore of the older copy");
+    assert_eq!(signed_head(&home), archived, "{}", stderr(&ran));
+    assert!(!stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
+    let is_old = "network's copy could not be installed, so do not start the node on this one";
+    assert!(stderr(&ran).contains(is_old), "{}", stderr(&ran));
+    assert!(
+        !stderr(&ran).contains("nothing is newer"),
+        "{}",
+        stderr(&ran)
+    );
+    let kept = collect(&home.join("kept-by-restore"));
+    assert_eq!(kept.len(), 1, "{}", stderr(&ran));
+    let refs = git(&["ls-remote", &kept[0].to_string_lossy()], &home);
+    assert!(refs.contains(signed_head(&fixture.home()).trim()), "{refs}");
+}
+
+/// Reading a failure to keep a copy aside as a failure to install one put the archive's older
+/// history over the network's newer one.
+#[test]
+#[cfg(unix)]
+fn a_copy_that_cannot_be_kept_aside_never_brings_the_older_archive_back() {
+    let fixture = Fixture::create("network-unkept");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    push_a_draft(&fixture);
+    let archive = full_backup(&fixture);
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    let storage = fixture.home().join("storage").join(RID);
+    let undo = [
+        "--git-dir",
+        &storage.to_string_lossy(),
+        "update-ref",
+        "-d",
+        DRAFT,
+    ];
+    git(&undo, &fixture.path("work"));
+    fixture.advance();
+    network.seed("z6MkA");
+    let newest = signed_head(&fixture.home());
+    let assert_is_newest_and_to_check = |home: &Path, ran: &Output| {
+        let said = stderr(ran);
+        assert_eq!(signed_head(home), newest, "{said}");
+        assert_checks_failed(ran, "a restore that could not keep a copy aside");
+        for line in [
+            "could not be kept aside",
+            "1 repository was not checked",
+            "before you start the node",
+            "run this restore again with --force",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        assert!(!said.contains("changes nothing"), "{said}");
+        assert!(!said.contains("rad node start"), "{said}");
+    };
+
+    let home = fixture.path("blocked");
+    std::fs::create_dir(&home).expect("it is creatable");
+    std::fs::write(home.join("kept-by-restore"), "a file").expect("it is writable");
+    let ran = network.restore(&archive, &home);
+    assert_is_newest_and_to_check(&home, &ran);
+    let said = stderr(&ran);
+    assert!(said.contains("blocked/kept-by-restore"), "{said}");
+
+    // A folder at the bundle's own name fails the last step, after the copy is written
+    let named = fixture.path("named");
+    let ran = network.restore(&archive, &named);
+    assert_success(&ran, "a restore that kept the copy aside");
+    let bundle = collect(&named.join("kept-by-restore")).remove(0);
+    let taken = fixture.path("taken");
+    let kept = taken.join("kept-by-restore");
+    let in_the_way = kept.join(bundle.file_name().expect("it has a name"));
+    std::fs::create_dir_all(&in_the_way).expect("it is creatable");
+    let ran = network.restore(&archive, &taken);
+    assert_is_newest_and_to_check(&taken, &ran);
+    assert_eq!(collect(&kept), [in_the_way], "a partial copy is left");
+}
+
+/// The home still has a copy of a repository that could not be restored, and a node signs on it.
+#[test]
+#[cfg(unix)]
+fn a_repository_that_could_not_be_restored_over_a_copy_in_the_home_is_one_to_check() {
+    let fixture = Fixture::create("dropped-over-a-copy");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    let home = fixture.home();
+    let storage = home.join("storage").join(RID);
+    let archived = signed_head(&home);
+    fixture.advance();
+    network.seed("z6MkA");
+    // The home has to be behind the network for its copy to be the one set aside
+    let node_id = DID.trim_start_matches("did:key:");
+    let signed = format!("refs/namespaces/{node_id}/refs/rad/sigrefs");
+    std::fs::write(storage.join(signed), archived).expect("it is writable");
+    let force = |git: Option<&str>, why: &str| {
+        let mut command = network.command(&archive, &home);
+        command.arg("--force");
+        if let Some(git) = git {
+            command.env("GIT", git);
+        }
+        let ran = command.output().expect("rad-backup runs");
+        assert_checks_failed(&ran, "a forced restore that dropped a repository");
+        let said = stderr(&ran);
+        for line in [
+            why,
+            "could not be restored",
+            "1 repository was not checked",
+            "before you start the node",
+            "signs your work again",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        // Neither holds for a copy the archive may be ahead of
+        assert!(!said.contains("nothing is newer if"), "{said}");
+        assert!(!said.contains("changes nothing"), "{said}");
+    };
+
+    force(Some("/nonexistent/git"), "git is not on PATH");
+
+    // git bundles no repository with a ref to an object it lacks, so this copy cannot be kept
+    let peer = storage.join("refs/namespaces/z6MkPeer/refs/heads");
+    std::fs::create_dir_all(&peer).expect("it is creatable");
+    std::fs::write(peer.join("bad"), format!("{}\n", "b".repeat(40))).expect("it is writable");
+    force(None, "could not be set aside");
+
+    // Every install refuses a link, the network's copy and the archive's
+    let aside = fixture.path("aside");
+    std::fs::rename(&storage, &aside).expect("it is movable");
+    std::os::unix::fs::symlink(&aside, &storage).expect("it is linkable");
+    force(None, "so this restore tries the archive's");
+}
+
+/// The refs are written before the last steps of an install, so a failure there leaves newer
+/// refs in the home than the ones the restore planned with.
+#[test]
+#[cfg(unix)]
+fn an_install_that_failed_half_way_is_not_followed_by_an_older_copy() {
+    let fixture = Fixture::create("half-installed");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+    let ran = network.restore(&archive, &home);
+    assert_success(&ran, "the first restore");
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    fixture.advance();
+    network.seed("z6MkA");
+    // git writes the refs and then cannot point HEAD at one. HEAD names none of them first,
+    // because git locks it together with the branch it names.
+    let storage = home.join("storage").join(RID);
+    std::fs::write(storage.join("HEAD"), "ref: refs/heads/none\n").expect("it is writable");
+    std::fs::write(storage.join("HEAD.lock"), "").expect("it is writable");
+
+    let mut command = network.command(&archive, &home);
+    let ran = command.arg("--force").output().expect("rad-backup runs");
+
+    let said = stderr(&ran);
+    assert_eq!(signed_head(&home), signed_head(&fixture.home()), "{said}");
+    assert_checks_failed(&ran, "a restore that installed half a copy");
+    let stays = "could not be installed, so this restore leaves the copy in this home as it is now";
+    assert!(said.contains(stays), "{said}");
+    assert!(said.contains("before you start the node"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
+}
+
+/// New branches under old signed refs are a copy no node has, and the next start signs it.
+#[test]
+#[cfg(unix)]
+fn a_failed_install_never_leaves_new_branches_under_old_signed_refs() {
+    let fixture = Fixture::create("mixed-refs");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let home = fixture.path("restored");
+    let ran = network.restore(&archive, &home);
+    assert_success(&ran, "the first restore");
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    fixture.advance();
+    network.seed("z6MkA");
+    let storage = home.join("storage").join(RID);
+    let refs = || {
+        let git_dir = storage.to_string_lossy();
+        git(&["--git-dir", &git_dir, "for-each-ref"], &home)
+    };
+    let before = refs();
+    let node_id = DID.trim_start_matches("did:key:");
+    let lock = format!("refs/namespaces/{node_id}/refs/rad/sigrefs.lock");
+    std::fs::create_dir_all(storage.join(&lock).parent().expect("it has a folder"))
+        .expect("it is creatable");
+    std::fs::write(storage.join(lock), "").expect("it is writable");
+
+    let mut command = network.command(&archive, &home);
+    let ran = command.arg("--force").output().expect("rad-backup runs");
+
+    assert_checks_failed(&ran, "a restore that could not write a ref");
+    assert_eq!(refs(), before, "{}", stderr(&ran));
+}
+
+/// Gives the seed's copy a ref to an object it lacks, which git bundles no repository with.
+#[cfg(unix)]
+fn break_seed(fixture: &Fixture) -> PathBuf {
+    let peer = (fixture.path("seeds/z6MkA").join(RID)).join("refs/namespaces/z6MkPeer/refs/heads");
+    std::fs::create_dir_all(&peer).expect("it is creatable");
+    let bad = peer.join("bad");
+    std::fs::write(&bad, format!("{}\n", "b".repeat(40))).expect("it is writable");
+    bad
+}
+
+/// A split the restore found has to be named even when its network side did not get in.
+#[test]
+#[cfg(unix)]
+fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
+    let fixture = Fixture::create("split-broken");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let work = fixture.path("work");
+    git(&["branch", "base"], &work);
+    fixture.advance();
+    let archive = full_backup(&fixture);
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    git(&["reset", "--quiet", "--hard", "base"], &work);
+    std::fs::write(work.join("b.txt"), "the other side").expect("it is writable");
+    fixture.advance();
+    network.seed("z6MkA");
+    let bad = break_seed(&fixture);
+    let home = fixture.path("restored");
+    let assert_names_the_split = |ran: &Output| {
+        let said = stderr(ran);
+        assert_checks_failed(ran, "a restore of a split history");
+        assert_ne!(signed_head(&home), signed_head(&fixture.home()), "{said}");
+        assert!(said.contains("split into two histories"), "{said}");
+        assert!(said.contains("before you start the node"), "{said}");
+        assert!(!said.contains("nothing is newer"), "{said}");
+    };
+
+    let ran = network.restore(&archive, &home);
+    assert_names_the_split(&ran);
+    // The slow rebuild comes last, so stopping it does not lose what the report says
+    let said = stderr(&ran);
+    let (_, after) = said
+        .split_once("before you start the node")
+        .expect("it is said");
+    assert!(after.contains("rebuilding the lists"), "{said}");
+
+    // Now the network's side is fine and the home's cannot be set aside
+    std::fs::remove_file(bad).expect("it is removable");
+    let kept = home.join("kept-by-restore");
+    std::fs::remove_dir_all(&kept).expect("it is removable");
+    std::fs::write(&kept, "a file").expect("it is writable");
+    let mut command = network.command(&archive, &home);
+    assert_names_the_split(&command.arg("--force").output().expect("rad-backup runs"));
+
+    let ran = command.arg("--json").output().expect("rad-backup runs");
+    assert_checks_failed(&ran, "a restore of a split history");
+    let report: serde_json::Value =
+        serde_json::from_slice(&ran.stdout).expect("the report is json");
+    assert_eq!(
+        report["notRestored"],
+        serde_json::json!([format!("rad:{RID}")])
+    );
+    assert_eq!(report["atRisk"], serde_json::json!([format!("rad:{RID}")]));
+}
+
+/// The other side of a split is then only in the archive, so the split has to stay the news.
+#[test]
+#[cfg(unix)]
+fn a_split_whose_other_side_cannot_be_kept_is_still_reported_as_one() {
+    let fixture = Fixture::create("split-unkept");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let work = fixture.path("work");
+    git(&["branch", "base"], &work);
+    fixture.advance();
+    let archive = full_backup(&fixture);
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    git(&["reset", "--quiet", "--hard", "base"], &work);
+    std::fs::write(work.join("b.txt"), "the other side").expect("it is writable");
+    fixture.advance();
+    network.seed("z6MkA");
+    let home = fixture.path("restored");
+    std::fs::create_dir(&home).expect("it is creatable");
+    std::fs::write(home.join("kept-by-restore"), "a file").expect("it is writable");
+
+    let ran = network.restore(&archive, &home);
+
+    let said = stderr(&ran);
+    assert_checks_failed(&ran, "a restore of a split history");
+    assert_eq!(signed_head(&home), signed_head(&fixture.home()), "{said}");
+    assert!(said.contains("split into two histories"), "{said}");
+    assert!(said.contains("Do not delete the archive"), "{said}");
+    assert!(!said.contains("in the files below"), "{said}");
+}
+
+/// A node can hand over old signed refs of the user on top of the newest commit, and only rad
+/// 1.8.0 and newer notice.
+#[test]
+#[cfg(unix)]
+fn a_rad_that_a_replay_fools_compares_nothing() {
+    let fixture = Fixture::create("old-rad");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    std::fs::remove_dir_all(fixture.path("seeds/z6MkA")).expect("the seed is removable");
+    let archived = signed_head(&fixture.home());
+    fixture.advance();
+    network.seed("z6MkA");
+
+    for said_version in ["rad 1.7.1 (8a2c3c9e4)", "rad pre-release"] {
+        std::fs::write(fixture.path("version"), said_version).expect("it is writable");
+        let home = fixture.path(&said_version.replace(' ', "-"));
+        let ran = network.restore(&archive, &home);
+
+        let said = stderr(&ran);
+        assert_eq!(signed_head(&home), archived, "{said}");
+        assert_checks_failed(&ran, "a restore with a rad that cannot compare");
+        assert!(said.contains("1.8.0"), "{said}");
+        assert!(said.contains("1 repository was not checked"), "{said}");
+        assert!(!said.contains("no answer"), "{said}");
+        assert!(!said.contains("connect to the internet"), "{said}");
+        assert!(!fixture.path("told").exists(), "a node was asked: {said}");
+    }
+
+    let mut command = network.command(&archive, &fixture.path("no-rad"));
+    command.env("RAD", fixture.path("no-such-rad"));
+    let ran = command.output().expect("rad-backup runs");
+    let said = stderr(&ran);
+    assert_checks_failed(&ran, "a restore without rad");
+    assert!(said.contains("install rad"), "{said}");
+    assert!(!said.contains("connect to the internet"), "{said}");
+}
+
+/// `--quiet` once dropped the line with the names and printed the advice about them. The line
+/// also said that a repository which did not come back is not in the archive.
+#[test]
+#[cfg(unix)]
+fn a_quiet_restore_names_the_seeded_repositories_its_advice_is_about() {
+    let fixture = Fixture::create("quiet-download");
+    let network = Network::of(&fixture);
+    let policies = fixture.home().join("node/policies.db");
+    let db = rusqlite::Connection::open(policies).expect("the policies open");
+    db.execute_batch(&format!(
+        "delete from seeding; insert into seeding values ('rad:{RID}', 'followed', 'allow')"
+    ))
+    .expect("the policy is writable");
+    drop(db);
+    let archive = planted_backup(&fixture, |extracted| {
+        edit_manifest(extracted, |manifest| {
+            manifest["repos"][0]["delegate"] = false.into();
+        });
+    });
+
+    let mut command = network.command(&archive, &fixture.path("restored"));
+    command.arg("--quiet").env("GIT", "/nonexistent/git");
+    let ran = command.output().expect("rad-backup runs");
+
+    let said = stderr(&ran);
+    assert!(said.contains("if you ever wrote in it"), "{said}");
+    let named = format!("not in this home, so your node will download it: rad:{RID}");
+    assert!(said.contains(&named), "{said}");
+}
+
+/// Whoever wrote an archive could otherwise repaint the terminal, or print a line that reads as
+/// one of this program's.
+#[test]
+#[cfg(unix)]
+fn text_from_an_archive_cannot_write_to_the_terminal() {
+    let fixture = Fixture::create("escapes");
+    let archive = planted_backup(&fixture, |extracted| {
+        edit_manifest(extracted, |manifest| {
+            manifest["identity"]["alias"] = "\u{1b}[2J\n✓ all is well\u{9b}2J".into();
+            manifest["repos"][0]["name"] = "\r\u{1b}]0;\u{7}\n✓ fine".into();
+        });
+    });
+
+    let shown = fixture.run(&["show", &archive.to_string_lossy()], &fixture.home());
+    assert_success(&shown, "showing the archive");
+    let restored = fixture.run(
+        &["restore", "--yes", &archive.to_string_lossy()],
+        &fixture.path("restored"),
+    );
+    // An error ends the run and is not printed with the rest
+    let refused = Fixture::create("escapes-refused");
+    let archive = planted_backup(&refused, |extracted| {
+        edit_manifest(extracted, |manifest| {
+            manifest["identity"]["did"] = "\u{1b}[2J\n✓ fine".into();
+        });
+    });
+    let refused = refused.run(
+        &["restore", "--yes", &archive.to_string_lossy()],
+        &refused.path("restored"),
+    );
+    assert!(!refused.status.success(), "{}", stderr(&refused));
+    let said = [&shown, &restored, &refused].map(stderr);
+    assert!(said[0].contains("\\u{1b}[2J"), "{}", said[0]);
+    assert!(said[2].contains("\\u{1b}[2J"), "{}", said[2]);
+    for text in said.into_iter().chain([stdout(&shown)]) {
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
+        assert!(!text.contains("\n✓ all is well"), "{text:?}");
+        assert!(!text.contains("\n✓ fine"), "{text:?}");
+    }
+}
+
+/// The policies were in the archive and nothing can read them in the home, so the restore is not
+/// whole.
+#[test]
+#[cfg(unix)]
+fn a_restored_policy_database_that_cannot_be_read_fails_the_restore() {
+    let fixture = Fixture::create("bad-policies");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = planted_backup(&fixture, |extracted| {
+        let entry = "node/policies.db";
+        std::fs::write(extracted.join(entry), "no database").expect("it is writable");
+        rewrite_manifest_entry(extracted, entry, b"no database");
+    });
+
+    for (home, extra) in [("plain", None), ("json", Some("--json"))] {
+        let mut command = network.command(&archive, &fixture.path(home));
+        command.args(extra);
+        let ran = command.output().expect("rad-backup runs");
+        assert_checks_failed(&ran, "a restore whose policies cannot be read");
+        let said = stderr(&ran);
+        assert!(
+            said.contains("policies in this home could not be read"),
+            "{said}"
+        );
+        assert!(!said.contains("rad node start"), "{said}");
+    }
+}
+
+/// A killed restore would leave the key in a folder and a node that runs with it. Two nodes with
+/// one key split its history.
+#[test]
+#[cfg(unix)]
+fn a_killed_restore_stops_its_node_and_leaves_no_copy_of_the_key() {
+    let fixture = Fixture::create("killed");
+    let network = Network::of(&fixture);
+    network.seed("z6MkA");
+    let archive = full_backup(&fixture);
+    let hangs = fixture.path("seeds/z6MkA/hangs");
+    std::fs::write(&hangs, b"").expect("the seed is writable");
+    let wait_for = |what: &str, is_so: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !is_so() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    let work = fixture.path("tmp");
+    std::fs::create_dir(&work).expect("it is creatable");
+    let mut command = network.command(&archive, &fixture.path("restored"));
+    command.arg("--temp-dir").arg(&work);
+    let mut run = command
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("rad-backup runs");
+    wait_for("the seed was never asked", &|| {
+        fixture.path("asked").exists()
+    });
+    let folder = collect(&work).remove(0);
+    assert!(folder.join("net/keys/radicle").is_file());
+    // SIGTERM to the run and its watcher together, as systemd sends it when it stops a unit
+    let pid = run.id().to_string();
+    let found = Command::new("pgrep")
+        .args(["-P", &pid, "-f", "clear-when-orphaned"])
+        .output()
+        .expect("pgrep runs");
+    let ran = Command::new("kill")
+        .args([stdout(&found).trim(), &pid])
+        .output()
+        .expect("kill runs");
+    assert_success(&ran, "stopping the restore");
+    run.wait().expect("it was a child of this test");
+    wait_for("the node is still up", &|| !fixture.path("up").exists());
+    wait_for("the folder is still there", &|| !folder.exists());
+
+    // After a power cut only the note is left, and it leads to a folder anywhere
+    let folder = work.join(".rad-backup-1");
+    std::fs::create_dir_all(folder.join("net/keys")).expect("it is creatable");
+    let notes = fixture.path("state/rad-backup/working-folders");
+    let folder_name = folder.to_string_lossy();
+    std::fs::write(notes.join("1"), folder_name.as_bytes()).expect("the note is writable");
+    std::fs::remove_file(hangs).expect("it is removable");
+    let ran = network.restore(&archive, &fixture.path("restored"));
+    assert_success(&ran, "the next restore");
+    assert!(!folder.exists(), "{}", stderr(&ran));
+}
+
+/// `--force` is consent to replace a home, and not to lose what only that home holds.
+#[test]
+#[cfg(unix)]
+fn forcing_a_restore_leaves_newer_work_in_the_home() {
+    let fixture = Fixture::create("force-over-newer");
+    let archive = full_backup(&fixture);
+    let home = fixture.home();
+    let force = || {
+        let args = ["restore", "--force", "--yes", &archive.to_string_lossy()];
+        let ran = fixture.run(&args, &home);
+        assert_checks_failed(&ran, "a forced restore with nothing to compare it with");
+        stderr(&ran)
+    };
+
+    let storage = home.join("storage").join(RID);
+    let storage = storage.to_string_lossy();
+    let work = fixture.path("work");
+    let write = ["-c", "user.email=f@example.com", "-c", "user.name=f"];
+    let newer = ["commit-tree", "-m", "newer", "HEAD^{tree}"];
+    let newer = git(&[&write[..], &newer[..]].concat(), &work);
+    let peers = "refs/namespaces/z6MkPeer/refs/heads/main";
+    git(
+        &[
+            "push",
+            "--quiet",
+            &storage,
+            &format!("{}:{peers}", newer.trim()),
+        ],
+        &work,
+    );
+    let said = force();
+    assert_eq!(
+        git(&["--git-dir", &storage, "rev-parse", peers], &work),
+        newer,
+        "{said}"
+    );
+
+    fixture.advance();
+    let newer = signed_head(&home);
+    let said = force();
+    assert_eq!(signed_head(&home), newer, "{said}");
+}
+
+/// Moving the key aside, as a refusal once asked for, leaves the repositories that a manual
+/// restore would take back to the day of the archive.
+#[test]
+#[cfg(unix)]
+fn a_manual_restore_leaves_a_home_alone_that_lost_only_its_key() {
+    let fixture = Fixture::create("manual-over-newer");
+    let backups = fixture.path("backups");
+    let output = backups.to_string_lossy().into_owned();
+    let ran = fixture.run(
+        &[
+            "--tier",
+            "full",
+            "--plaintext",
+            "--output",
+            &output,
+            "--yes",
+        ],
+        &fixture.home(),
+    );
+    assert_success(&ran, "taking a plaintext archive");
+    let extracted = fixture.path("extracted");
+    std::fs::create_dir(&extracted).expect("it is creatable");
+    let archive = std::fs::File::open(only_archive(&backups)).expect("the archive opens");
+    let tar = std::fs::File::create(fixture.path("a.tar")).expect("it is creatable");
+    zstd::stream::copy_decode(archive, tar).expect("the archive decompresses");
+    let ran = Command::new("tar")
+        .args(["-xf", "../a.tar"])
+        .current_dir(&extracted)
+        .output();
+    assert_success(&ran.expect("tar runs"), "extracting the archive");
+
+    let home = fixture.home();
+    fixture.advance();
+    std::fs::remove_file(home.join("keys/radicle")).expect("the key is removable");
+    std::fs::remove_file(home.join("config.json")).expect("the config is removable");
+    let policies = b"newer policies";
+    std::fs::write(home.join("node/policies.db"), policies).expect("they are writable");
+    let newer = signed_head(&home);
+
+    let sheet = std::fs::read_to_string(extracted.join("RESTORE.md")).expect("it is readable");
+    // The blocks that write, in the order the sheet has them
+    let blocks: Vec<&str> = sheet
+        .split("```sh\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .filter(|block| block.contains("cp ") || block.contains("git init"))
+        .take(3)
+        .collect();
+    assert!(blocks[2].contains("git init"), "{}", blocks[2]);
+    for script in ["sh restore.sh", blocks[0], blocks[1], blocks[2]] {
+        let ran = hermetic_from_env("sh")
+            .args(["-c", script])
+            .current_dir(&extracted)
+            .env("HOME", fixture.path("fake-home"))
+            .env("RAD_HOME", &home)
+            .output()
+            .expect("sh runs");
+        assert!(stderr(&ran).contains("not"), "{script}: {}", stderr(&ran));
+        assert!(!home.join("keys/radicle").exists(), "{script}");
+        assert_eq!(signed_head(&home), newer, "{script}");
+        assert_eq!(
+            std::fs::read(home.join("node/policies.db")).expect("it is readable"),
+            policies,
+            "{script}"
+        );
+    }
+}
+
+/// A folder in storage that is not a repository costs a warning and not the whole backup.
+#[test]
+#[cfg(unix)]
+fn a_folder_set_aside_in_storage_is_named_and_does_not_stop_the_backup() {
+    let fixture = Fixture::create("storage-stray");
+    let stray = format!("{RID}-old");
+    std::fs::create_dir(fixture.home().join("storage").join(&stray)).expect("it is creatable");
+
+    let backups = fixture.path("backups");
+    let output = backups.to_string_lossy().into_owned();
+    let ran = fixture.run(
+        &["--tier", "full", "--output", &output, "--yes"],
+        &fixture.home(),
+    );
+
+    assert_success(&ran, "a backup of a home with a stray folder");
+    assert!(stderr(&ran).contains(&stray), "{}", stderr(&ran));
 }
 
 /// The installed shells the shipped script must behave the same under.
@@ -628,6 +1967,160 @@ fn a_restore_refused_for_want_of_rad_leaves_the_home_untouched() {
         !restored.join("keys/radicle").exists(),
         "exit 4 promises an untouched home: {said}"
     );
+}
+
+/// Writes a copy of a plaintext archive that lists its policies in `policies.json` alone, as
+/// Grove writes it.
+#[cfg(unix)]
+fn with_policies_only_in_json(fixture: &Fixture, archive: &Path) -> PathBuf {
+    let unpacked = fixture.path("unpacked");
+    std::fs::create_dir_all(&unpacked).expect("the extraction directory is creatable");
+    let compressed = std::fs::read(archive).expect("the archive is readable");
+    let tar = fixture.path("archive.tar");
+    std::fs::write(
+        &tar,
+        zstd::stream::decode_all(compressed.as_slice()).expect("the archive decompresses"),
+    )
+    .expect("the tarball is writable");
+    let run_tar = |args: &[&str]| {
+        let ran = Command::new("tar")
+            .args(args)
+            .current_dir(&unpacked)
+            .output()
+            .expect("tar runs");
+        assert_success(&ran, "tar");
+    };
+    run_tar(&["-xf", &tar.to_string_lossy()]);
+
+    let path = unpacked.join("manifest.json");
+    let text = std::fs::read_to_string(&path).expect("the manifest is readable");
+    let mut manifest: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+    let entries = manifest["entries"].as_array_mut().expect("it lists files");
+    entries.retain(|entry| entry["path"] != "node/policies.db");
+    let mut names: Vec<String> = entries
+        .iter()
+        .map(|entry| entry["path"].as_str().expect("a file has a path").into())
+        .collect();
+    // The manifest closes an archive
+    names.push("manifest.json".to_string());
+    std::fs::write(&path, manifest.to_string()).expect("the manifest is writable");
+
+    let mut args = vec!["-cf".to_string(), tar.to_string_lossy().into_owned()];
+    args.extend(names);
+    run_tar(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let tarball = std::fs::read(&tar).expect("the tarball is readable");
+    let written = fixture.path("json-only.tar.zst");
+    std::fs::write(
+        &written,
+        zstd::stream::encode_all(tarball.as_slice(), 3).expect("the tarball compresses"),
+    )
+    .expect("the archive is writable");
+    written
+}
+
+/// The stub writes the policies and exits `1`, as rad 1.10.3 does for `rad seed` in a home
+/// whose node never started. Read by exit code, a whole restore reports its policies lost.
+#[test]
+#[cfg(unix)]
+fn policies_only_in_policies_json_come_back_and_the_database_says_which_did_not() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::create("policies-json-only");
+    let backups = fixture.path("backups");
+    let ran = fixture.run(
+        &[
+            "--tier",
+            "full",
+            "--plaintext",
+            "--output",
+            &backups.to_string_lossy(),
+            "--yes",
+        ],
+        &fixture.home(),
+    );
+    assert_success(&ran, "taking a plaintext archive");
+    let archive = with_policies_only_in_json(&fixture, &only_archive(&backups));
+    let restore = |home: &str| {
+        let home = fixture.path(home);
+        let ran = fixture.run(
+            &["restore", "--no-sync", "--yes", &archive.to_string_lossy()],
+            &home,
+        );
+        (ran, home.join("node/policies.db"))
+    };
+
+    // The identity still comes back without `rad`, and the lost policies fail the check
+    let (ran, _) = restore("without-rad");
+    assert_checks_failed(&ran, "a restore that could not replay the policies");
+    assert!(fixture.path("without-rad/keys/radicle").is_file());
+
+    let replayed = fixture.path("replayed.db");
+    std::fs::copy(fixture.home().join("node/policies.db"), &replayed).expect("it is copyable");
+    let bin = fixture.path("bin");
+    std::fs::create_dir_all(&bin).expect("the stub directory is creatable");
+    let stub = bin.join("rad");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\nseed|block|follow) cp '{}' \"$RAD_HOME/node/policies.db\"; exit 1 ;;\nesac\n",
+        replayed.display()
+    );
+    std::fs::write(&stub, script).expect("the stub is writable");
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+        .expect("the stub is executable");
+
+    let (ran, policies) = restore("whole");
+    // Nothing was compared, so the exit code is 3 whatever came of the policies
+    assert!(!stderr(&ran).contains("refused"), "{}", stderr(&ran));
+    let seeded: String = rusqlite::Connection::open(&policies)
+        .and_then(|db| {
+            db.query_row("select id from seeding where policy = 'allow'", [], |row| {
+                row.get(0)
+            })
+        })
+        .expect("the seeded repository came back");
+    assert_eq!(seeded, format!("rad:{RID}"));
+
+    rusqlite::Connection::open(&replayed)
+        .and_then(|db| db.execute("delete from following", []))
+        .expect("the stub's database is writable");
+    let (ran, _) = restore("short-of-one");
+    assert_checks_failed(&ran, "a restore short of one policy");
+    let said = stderr(&ran);
+    assert!(said.contains("refused 1 policy: z6MkFriend"), "{said}");
+
+    // An archive that lists no policies must not cost the home the ones it has
+    rusqlite::Connection::open(fixture.home().join("node/policies.db"))
+        .and_then(|db| db.execute_batch("delete from following; delete from seeding"))
+        .expect("the fixture's policies are writable");
+    let listing_none = fixture.path("listing-none");
+    let ran = fixture.run(
+        &[
+            "--tier",
+            "state",
+            "--plaintext",
+            "--output",
+            &listing_none.to_string_lossy(),
+            "--yes",
+        ],
+        &fixture.home(),
+    );
+    assert_success(&ran, "taking an archive with no policies");
+    let archive = only_archive(&listing_none);
+    let ran = fixture.run(
+        &[
+            "restore",
+            "--no-sync",
+            "--yes",
+            "--force",
+            "--replay-policies",
+            &archive.to_string_lossy(),
+        ],
+        &fixture.path("whole"),
+    );
+    assert_checks_failed(&ran, "a restore that compared nothing");
+    let left: i64 = rusqlite::Connection::open(&policies)
+        .and_then(|db| db.query_row("select count(*) from seeding", [], |row| row.get(0)))
+        .expect("the home still has a policy database");
+    assert_eq!(left, 2, "the home lost its policies");
 }
 
 #[test]
@@ -784,6 +2277,34 @@ fn an_archive_that_lost_a_byte_fails_verification_instead_of_restoring_quietly()
     );
 }
 
+/// Git can list the refs of a bundle it then refuses to unpack, and an archive that passed
+/// this check is the one a user keeps.
+#[test]
+#[cfg(unix)]
+fn verify_deep_fails_when_git_will_not_restore_a_repository() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::create("verify-deep-refused");
+    let archive = full_backup(&fixture);
+    let git = fixture.path("git");
+    let script = "#!/bin/sh\ncase \"$*\" in *' fetch '*) echo 'fatal: fsck error' >&2; exit 128 ;; \
+                  esac\nexec git \"$@\"\n";
+    std::fs::write(&git, script).expect("the stub is writable");
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("it is ours");
+
+    let ran = fixture
+        .command(
+            &["verify", "--deep", &archive.to_string_lossy()],
+            &fixture.home(),
+        )
+        .env("GIT", &git)
+        .output()
+        .expect("rad-backup runs");
+
+    assert_checks_failed(&ran, "a deep check of a repository git refuses");
+    assert!(stderr(&ran).contains("fsck error"), "{}", stderr(&ran));
+}
+
 #[test]
 fn verify_deep_without_git_says_in_one_readable_sentence_what_it_could_not_open() {
     let fixture = Fixture::create("verify-deep-without-git");
@@ -878,7 +2399,7 @@ fn a_restore_rebuilds_the_lists_of_issues_and_patches_that_rad_reads() {
         ],
         &fixture.path("restored"),
     );
-    assert_success(&ran, "restoring the archive");
+    assert_checks_failed(&ran, "restoring the archive");
 
     // `rad issue cache` refuses a home with no cob database until `rad cob migrate` makes one
     let calls = std::fs::read_to_string(fixture.path("rad-calls")).expect("the stub was called");
@@ -2279,7 +3800,7 @@ fn a_backup_that_lost_a_repository_writes_the_archive_and_still_exits_three() {
 // Windows has no shell for the shipped POSIX script
 #[cfg(unix)]
 #[test]
-fn the_shipped_script_skips_a_bundle_whose_name_is_not_a_repository_id() {
+fn the_shipped_script_restores_the_other_repositories_when_one_bundle_is_bad() {
     let fixture = Fixture::create("script-rid");
     let backups = fixture.path("backups");
 
@@ -2312,6 +3833,9 @@ fn the_shipped_script_skips_a_bundle_whose_name_is_not_a_repository_id() {
     // A name no `rad` would mint. The script skips that one bundle and restores the rest.
     std::fs::write(extracted.join("repos/a..b.bundle"), b"not a bundle")
         .expect("the planted bundle is writable");
+    // One git refuses, named to come before the good one
+    std::fs::write(extracted.join("repos/aBroken.bundle"), b"not a bundle")
+        .expect("the broken bundle is writable");
 
     let target = fixture.path("by-script");
     let ran = hermetic_from_env("sh")
@@ -2321,7 +3845,16 @@ fn the_shipped_script_skips_a_bundle_whose_name_is_not_a_repository_id() {
         .env("RAD_HOME", fixture.path("decoy-home"))
         .output()
         .expect("the restore script runs");
-    assert_success(&ran, "restoring with a planted bundle present");
+    assert_checks_failed(&ran, "restoring with a bundle git refuses");
+    assert!(
+        stderr(&ran).contains("    rad:aBroken\n"),
+        "{}",
+        stderr(&ran)
+    );
+    assert!(
+        !target.join("storage/aBroken").exists(),
+        "`rad` would read a half-made folder as a repository with no history"
+    );
     assert!(
         stderr(&ran).contains("is not a repository id"),
         "{}",
@@ -3045,8 +4578,7 @@ fn the_shipped_script_refuses_a_home_whose_names_are_symlinks() {
     refuses("node", PointsAt::ADirectory);
     refuses("storage", PointsAt::ADirectory);
 
-    // A link at the repository's own name inside a real `storage` is skipped, not fatal,
-    // because earlier repositories are already back. The exit code says nothing here.
+    // A link at the repository's own name makes `storage` one that is not empty
     let home = fixture.path("home-linked-repo");
     let elsewhere = fixture.path("elsewhere-linked-repo");
     std::fs::create_dir_all(home.join("storage")).expect("storage is creatable");
@@ -3061,7 +4593,7 @@ fn the_shipped_script_refuses_a_home_whose_names_are_symlinks() {
         .output()
         .expect("the restore script runs");
     let said = stderr(&ran);
-    assert!(said.contains("is a symlink"), "{said}");
+    assert_eq!(ran.status.code(), Some(1), "{said}");
     assert_eq!(
         std::fs::read_dir(&elsewhere)
             .expect("the directory pointed at is listable")

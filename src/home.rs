@@ -43,7 +43,6 @@ pub enum NodeState {
 impl NodeState {
     /// Whether a node is known to be running. False for `Unknown`, so a caller that only wants
     /// to warn does not warn on a doubt.
-    #[cfg_attr(not(unix), expect(dead_code, reason = "nothing here can answer yes"))]
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Running)
     }
@@ -139,7 +138,6 @@ impl Home {
     }
 
     /// The socket a running node listens on, as this home would place it. Pure.
-    #[cfg(unix)]
     pub fn control_socket_at(&self) -> PathBuf {
         self.node_dir().join("control.sock")
     }
@@ -148,13 +146,11 @@ impl Home {
     ///
     /// The override wins, as in heartwood's `socket_from_env`. Asking the home's own path
     /// would miss a node started under the override and let a second writer into the home.
-    #[cfg(unix)]
     pub fn control_socket_given(&self, override_path: Option<PathBuf>) -> PathBuf {
         override_path.unwrap_or_else(|| self.control_socket_at())
     }
 
     /// The socket a running node listens on, as `rad` would find it here.
-    #[cfg(unix)]
     pub fn control_socket_from_env(&self) -> PathBuf {
         self.control_socket_given(std::env::var_os("RAD_SOCKET").map(PathBuf::from))
     }
@@ -328,7 +324,7 @@ impl Home {
             .map(str::to_string))
     }
 
-    /// Lists the repository ids in storage, and the directory names that are not UTF-8.
+    /// Lists the repository ids in storage, and the names there that look like one and are not.
     ///
     /// Storage directory names are ids without `rad:`, so this needs neither `rad` nor a
     /// running node. A caller must report the second list, because skipping one quietly
@@ -339,7 +335,7 @@ impl Home {
             return Ok((Vec::new(), Vec::new()));
         }
         let mut rids = Vec::new();
-        let mut unreadable = Vec::new();
+        let mut skipped = Vec::new();
         for entry in std::fs::read_dir(&storage).map_err(|e| Error::io(&storage, e))? {
             let entry = entry.map_err(|e| Error::io(&storage, e))?;
             if !entry.path().is_dir() {
@@ -349,21 +345,29 @@ impl Home {
             // and ids address paths
             let name = entry.file_name();
             match name.to_str() {
-                Some(name) if name.starts_with('z') => rids.push(format!("rad:{name}")),
-                Some(_) => {}
-                None => unreadable.push(entry.file_name().to_string_lossy().into_owned()),
+                Some(name) if names_a_repository(name) => rids.push(format!("rad:{name}")),
+                Some(name) if !name.starts_with('z') => {}
+                _ => skipped.push(name.to_string_lossy().into_owned()),
             }
         }
         // The sort keeps one home's list identical whatever order the filesystem returns
         rids.sort();
-        unreadable.sort();
-        Ok((rids, unreadable))
+        skipped.sort();
+        Ok((rids, skipped))
     }
 
     /// The storage directory for a repository, by `rad:`-prefixed or bare identifier.
     pub fn repository_path(&self, rid: &str) -> PathBuf {
         self.storage().join(rid.strip_prefix("rad:").unwrap_or(rid))
     }
+}
+
+/// Whether a directory in storage is named as Radicle names a repository, which is `z` and 20
+/// bytes in base58. A copy somebody set aside, such as `z...-old`, is not.
+fn names_a_repository(name: &str) -> bool {
+    name.strip_prefix('z')
+        .and_then(|id| bs58::decode(id).into_vec().ok())
+        .is_some_and(|bytes| bytes.len() == 20)
 }
 
 #[cfg(test)]

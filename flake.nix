@@ -38,8 +38,10 @@
 
             # The suite drives the built binary against a real git. The shipped `restore.sh`
             # reads the manifest with `jq`, and without it restores every repository with no
-            # HEAD, failing the test that compares it against this tool.
-            nativeCheckInputs = [ pkgs.git pkgs.jq ];
+            # HEAD, failing the test that compares it against this tool. On Linux `script` gives
+            # a test the terminal it types a passphrase at.
+            nativeCheckInputs = [ pkgs.git pkgs.jq ]
+              ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
 
             postInstall = ''
               ln -s rad-backup $out/bin/rad-restore

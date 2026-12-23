@@ -1,5 +1,6 @@
 //! The git operations a backup needs, and nothing more.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -107,6 +108,32 @@ impl Git {
         ])
     }
 
+    /// Whether some ref of the repository reaches the commit `oid`. An oid git does not know is
+    /// an error, and so is one that is not a commit.
+    pub fn is_under_a_ref(&self, git_dir: &Path, oid: &str) -> Result<bool> {
+        let unreached = self.tool.output(&[
+            "--git-dir".as_ref(),
+            git_dir.as_os_str(),
+            "rev-list".as_ref(),
+            "--max-count=1".as_ref(),
+            oid.as_ref(),
+            "--not".as_ref(),
+            "--all".as_ref(),
+        ])?;
+        Ok(unreached.trim().is_empty())
+    }
+
+    /// The content of the file `name` in the commit `oid`, or `None` when it is not there.
+    pub fn file_in(&self, git_dir: &Path, oid: &str, name: &str) -> Result<Option<String>> {
+        self.tool.answer(&[
+            "--git-dir".as_ref(),
+            git_dir.as_os_str(),
+            "cat-file".as_ref(),
+            "blob".as_ref(),
+            format!("{oid}:{name}").as_ref(),
+        ])
+    }
+
     /// Writes every ref in the repository, namespaces included, into one bundle file.
     ///
     /// `--all` covers `refs/*` and `HEAD`, which on a Radicle repository means every peer's
@@ -185,7 +212,11 @@ impl Git {
     /// shipped, and a `.git` or `..` tree entry would reach storage unchecked. Gits older
     /// than `FSCK_ON_A_BUNDLE_SINCE` skip it silently, which `fsck_reaches_a_bundle` detects.
     pub fn unbundle(&self, git_dir: &Path, bundle: &Path) -> Result<()> {
-        self.tool.output(&unbundle_args(git_dir, bundle))?;
+        let is_atomic = (self.tool.output(&["--version"]).ok())
+            .and_then(|said| parse_version(&said))
+            .is_some_and(|version| version >= ATOMIC_FETCH_SINCE);
+        self.tool
+            .output(&unbundle_args(git_dir, bundle, is_atomic))?;
         Ok(())
     }
 
@@ -235,19 +266,46 @@ pub fn names_a_ref(target: &str) -> bool {
 ///
 /// These live in a function of their own so a test can assert the object check on any
 /// machine, including one whose git ignores it.
-fn unbundle_args<'a>(git_dir: &'a Path, bundle: &'a Path) -> [&'a std::ffi::OsStr; 9] {
-    [
-        "-c".as_ref(),
-        FSCK_ON_FETCH.as_ref(),
-        "--git-dir".as_ref(),
-        git_dir.as_os_str(),
-        "fetch".as_ref(),
-        "--quiet".as_ref(),
-        "--force".as_ref(),
-        bundle.as_os_str(),
-        "refs/*:refs/*".as_ref(),
-    ]
+fn unbundle_args(git_dir: &Path, bundle: &Path, is_atomic: bool) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-c".into(), FSCK_ON_FETCH.into()];
+    for id in HARMLESS_IN_OLD_HISTORY {
+        args.extend(["-c".into(), format!("fetch.fsck.{id}=warn").into()]);
+    }
+    args.extend([
+        "--git-dir".into(),
+        git_dir.into(),
+        "fetch".into(),
+        "--quiet".into(),
+        "--force".into(),
+    ]);
+    if is_atomic {
+        args.push("--atomic".into());
+    }
+    args.extend([bundle.into(), "refs/*:refs/*".into()]);
+    args
 }
+
+/// The faults git's object check only warns about, because old and imported history carries
+/// them and no git acts on them: a malformed author, committer or date line, and a file mode
+/// with a leading zero.
+///
+/// Never add a fault about a path, `.gitmodules` or a submodule url, because those make git
+/// write or run something. Git reads these over a bundle since 2.48, so 2.46 and 2.47 still
+/// refuse them. `ci/pins.sh` holds `restore.sh` and `RESTORE.md` to the same list.
+pub(crate) const HARMLESS_IN_OLD_HISTORY: &[&str] = &[
+    "badDate",
+    "badDateOverflow",
+    "badEmail",
+    "badName",
+    "badTimezone",
+    "missingEmail",
+    "missingNameBeforeEmail",
+    "missingSpaceBeforeDate",
+    "missingSpaceBeforeEmail",
+    "multipleAuthors",
+    "zeroPaddedDate",
+    "zeroPaddedFilemode",
+];
 
 /// The setting that asks git to check the objects a fetch is about to write.
 ///
@@ -260,6 +318,13 @@ pub(crate) const FSCK_ON_FETCH: &str = "fetch.fsckObjects=true";
 /// Older gits accept `-c fetch.fsckObjects=true` and ignore it on this path. Measured against
 /// git 2.34.1, where a bundle carrying a `.git` tree entry unbundles without a word.
 pub(crate) const FSCK_ON_A_BUNDLE_SINCE: (u32, u32) = (2, 46);
+
+/// The first git whose fetch can write every ref or none.
+///
+/// Over a copy already in the home, a fetch that fails between two refs would leave new branches
+/// under old signed refs, and a node signs those as they are. An older git has no such fetch, and
+/// the restore then still lists the repository as one not to start the node on.
+const ATOMIC_FETCH_SINCE: (u32, u32) = (2, 31);
 
 /// Whether the git that printed `said` checks a bundle it fetches from, or `None` when the
 /// version cannot be read.
@@ -461,6 +526,7 @@ pub(crate) mod tests {
         let args = unbundle_args(
             Path::new("/storage/repo.git"),
             Path::new("/archive/a.bundle"),
+            true,
         );
         let spelled: Vec<&str> = args
             .iter()
@@ -470,6 +536,12 @@ pub(crate) mod tests {
             spelled.windows(2).any(|pair| pair == ["-c", FSCK_ON_FETCH]),
             "the object check is no longer asked for: {spelled:?}"
         );
+        // One bad date in imported history must not cost the repository, and a path that
+        // writes outside it still must
+        assert!(spelled.contains(&"fetch.fsck.badTimezone=warn"));
+        for dangerous in ["Dot", "Path", "gitmodules", "ymlink", "nullSha1"] {
+            assert!(!spelled.iter().any(|arg| arg.contains(dangerous)));
+        }
     }
 
     /// The version the warning turns on, pinned whatever git runs the suite.
@@ -492,19 +564,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(version_checks_a_bundle(said), expected, "{said}");
         }
-    }
-
-    /// One revision resolved in an existing repository, for a test that needs an oid the
-    /// helper above does not hand back.
-    pub(crate) fn rev_parse(git_dir: &std::path::Path, revision: &str) -> String {
-        let finished = std::process::Command::new("git")
-            .arg("--git-dir")
-            .arg(git_dir)
-            .args(["rev-parse", revision])
-            .output()
-            .expect("git runs");
-        assert!(finished.status.success(), "git rev-parse {revision}");
-        String::from_utf8_lossy(&finished.stdout).trim().to_string()
     }
 
     /// Packs everything and cuts the pack short, which is damage a restore can produce. The

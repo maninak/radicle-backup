@@ -13,109 +13,14 @@ use crate::exec::Answer;
 use crate::git::{self, Git};
 use crate::home::{Home, is_a_link};
 use crate::key::{Identity, SecretKey};
+use crate::leftover::{self, Leftover};
 use crate::manifest::{Manifest, RepoRecord};
+use crate::network::{self, Copy, Fetched, Place, Question, Standing};
 use crate::perms::{copy_doc, copy_secret, set_dir_owner_only};
 use crate::rad::{Cached, Rad};
 use crate::state;
-use crate::term;
-
-// The deadline and interval for `wait_for_node`, which `rad node start` needs because it
-// returns before the daemon answers. Both are unix-only, like the socket poll that reads them.
-#[cfg(unix)]
-const NODE_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-#[cfg(unix)]
-const NODE_START_POLL: std::time::Duration = std::time::Duration::from_millis(200);
-
-/// How a restored repository stands against what other nodes hold of its signed refs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Standing {
-    /// No node has said it holds anything other than what the archive holds.
-    ///
-    /// Agreement is silent. Heartwood rewrites a peer's row only when that peer announces a
-    /// different head, so an agreeing row may be the archive's own and proves nothing.
-    NothingSaysOtherwise,
-    /// The archive holds work that no node answering during this restore has. Push it first.
-    ///
-    /// This standing can come alongside a row `git` could not read, so it claims only the
-    /// nodes that answered.
-    ArchiveIsAhead,
-    /// The archive holds work the only reporting node lacked, on a row older than the backup.
-    ///
-    /// The node has had since the backup to pass this copy, and a row that agrees is never
-    /// rewritten. The report withholds `rad sync --announce`, which could publish the divergence.
-    ArchiveIsAheadOfAStaleRecord,
-    /// Another node holds signed refs under this identity that the restored copy does not
-    /// have. Writing here signs a second history for one peer id, which is the divergence.
-    PeerHoldsOther,
-    /// No node can hold signed refs of this identity for the repository. It is announced to
-    /// nobody, delegated to this identity alone, and allowed to nobody.
-    ///
-    /// The archive's identity document decides this, so a delegate added since the backup is
-    /// missed. The report names which repositories earned this standing and why.
-    NothingToCompare,
-    /// Nothing came back to compare against. The fetch failed, `git` could not answer, or the
-    /// node's record could not be read, and a later fetch with the node running may answer.
-    ///
-    /// A record that was read and holds nothing against this copy is `NothingSaysOtherwise`,
-    /// and a repository no node can hold is `NothingToCompare`. A refetch fixes neither.
-    CouldNotAsk,
-}
-
-impl Standing {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NothingSaysOtherwise => {
-                "no other node reported work of yours missing from the restored repository"
-            }
-            Self::ArchiveIsAhead => "holds work the nodes that answered do not have",
-            Self::ArchiveIsAheadOfAStaleRecord => {
-                "holds work no other node had when the backup was taken"
-            }
-            Self::PeerHoldsOther => {
-                "another node holds work of yours missing from the restored repository"
-            }
-            Self::NothingToCompare => "nothing to compare it with",
-            Self::CouldNotAsk => "could not be compared",
-        }
-    }
-
-    /// The id a script matches on as `standingId`, frozen once released. `as_str` is wording
-    /// and may change. Ids follow the matching list in `restore --json` where one exists.
-    fn id(self) -> &'static str {
-        match self {
-            Self::NothingSaysOtherwise => "nothing-reported-otherwise",
-            Self::ArchiveIsAhead => "ahead",
-            Self::ArchiveIsAheadOfAStaleRecord => "ahead-of-a-stale-record",
-            Self::PeerHoldsOther => "at-risk",
-            Self::NothingToCompare => "nothing-to-compare",
-            Self::CouldNotAsk => "not-checked",
-        }
-    }
-
-    /// Ranks standings by what ignoring them costs, so a repository several nodes disagree
-    /// about reports the answer that most needs acting on. `Comparison` carries push-first.
-    ///
-    /// `CouldNotAsk` outranks both benign answers so an unknown never hides behind another
-    /// node's agreement. `classify` never produces `NothingToCompare`, so it never folds.
-    fn severity(self) -> u8 {
-        match self {
-            Self::NothingToCompare => 0,
-            Self::NothingSaysOtherwise => 1,
-            Self::ArchiveIsAheadOfAStaleRecord => 2,
-            Self::ArchiveIsAhead => 3,
-            Self::CouldNotAsk => 4,
-            Self::PeerHoldsOther => 5,
-        }
-    }
-
-    fn worse_of(self, other: Self) -> Self {
-        if other.severity() > self.severity() {
-            other
-        } else {
-            self
-        }
-    }
-}
+use crate::term::{self, shell_quoted};
+use zeroize::Zeroizing;
 
 /// Asks whether to restore through a link at one of the home's own directories, and returns
 /// each one with where it led when the user answered.
@@ -289,14 +194,10 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
 
     // Staging sits beside the home by default, so the filesystem that has to hold the
     // restored data is the one proven to have room for it before anything is installed
-    let parent = ctx.global.temp_dir.clone().unwrap_or_else(|| {
-        home.path()
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."))
-    });
+    let parent = crate::cmd::beside_the_home(ctx.global.temp_dir.as_deref(), home.path())?;
     std::fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))?;
-    let scratch = Scratch::create(&parent)?;
+    refuse_a_leftover_node(ctx, &parent)?;
+    let scratch = crate::cmd::create_for_the_key(&parent, ctx.global.temp_dir.is_some())?;
     let staging = scratch.path_of("home");
 
     term.step(&format!("unpacking {}", archive.display()));
@@ -330,37 +231,110 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
         ));
     }
 
-    let policies = if args.replay_policies {
-        PolicySource::Replay
-    } else {
-        PolicySource::Copy
+    // Grove writes its policies to `policies.json` alone, so with no database to copy they are
+    // replayed unasked, over whatever policies the home has. The home's database is replaced
+    // only when the flag asked for that and there is something to replay.
+    let archived_policies = read_policies_json(&staging);
+    let lists_policies = !matches!(archived_policies, Ok(None));
+    let only_in_json = !staging.join("node/policies.db").is_file() && lists_policies;
+    let replays = args.replay_policies || only_in_json;
+    let is_replayable = matches!(archived_policies, Ok(Some(_))) && !replays;
+    let policies = match &archived_policies {
+        Ok(Some(_)) if args.replay_policies => PolicySource::Replay,
+        // An archive that lists no policies has none to restore, so the home keeps its own
+        Ok(None) if staging.join("policies.json").is_file() && ctx.home.policies_db().is_file() => {
+            PolicySource::Home
+        }
+        _ => PolicySource::Copy,
     };
+    // The network is asked before anything is installed. An interrupted restore then leaves the
+    // home as it was, and `--force` can still compare the copies the home already holds.
+    let wanted = match args.no_sync {
+        true => NetworkCheck::Declined,
+        false => NetworkCheck::Wanted,
+    };
+    let plans = plan_repositories(ctx, &scratch, &staging, &manifest, wanted)?;
+    // Looked at again, because the comparison can take minutes and another restore can have
+    // filled the home meanwhile
+    if !args.force && (home.holds_identity()? || !home.what_a_restore_would_overwrite().is_empty())
+    {
+        return Err(Error::refused(
+            format!(
+                "{} was empty when this restore began and is not any more. This restore installed \
+                 nothing",
+                home.path().display()
+            ),
+            "if another restore is running, let it finish. Otherwise restore into a different --home",
+        ));
+    }
     install(ctx, &staging, &settled, policies)?;
-    let restored = restore_repositories(ctx, &staging, &manifest, &settled)?;
-    // Recorded before the slow cache rebuild, so an interrupted rebuild still leaves the
-    // record of a home that is already restored
+    let restored = restore_repositories(ctx, &manifest, &settled, &plans)?;
+    // Recorded at once, so a run stopped after this still leaves the record of a home that is
+    // already restored
     remember(ctx, &manifest, &restored.repos, archive, encrypted);
-    rebuild_caches(ctx, &restored.repos);
 
-    let policies_missed = if args.replay_policies {
-        let replayed = replay_policies(ctx, &staging);
+    let policies_missed = if replays {
+        let replayed = archived_policies.and_then(|listed| replay_policies(ctx, listed));
         // Recorded again, even after a failed replay, because the first record ran before the
         // replay wrote any policy
         remember(ctx, &manifest, &restored.repos, archive, encrypted);
-        replayed?
+        // Reported, never propagated, because an error here would skip the report below
+        replayed.unwrap_or_else(|e| {
+            ctx.term.warn(&format!(
+                "the policies in policies.json were not restored: {e}"
+            ));
+            vec!["policies.json".to_string()]
+        })
     } else {
         Vec::new()
     };
 
-    let comparison = if args.no_sync {
-        term.warn("--no-sync: nothing was compared with the network");
-        Ok(nothing_compared(&restored.repos, NetworkCheck::Declined))
-    } else {
-        reconcile(ctx, &manifest, &restored.repos)
-    };
-    let reconciled = comparison?;
+    let exit = report(
+        ctx,
+        &manifest,
+        &restored,
+        &plans,
+        &policies_missed,
+        is_replayable,
+    );
+    // Last, because it is slow, and a run stopped during it has already said what to check. It
+    // runs even when the report could not be printed.
+    rebuild_caches(ctx, &restored.repos, plans.fetched.passphrase.clone());
+    exit
+}
 
-    report(ctx, &manifest, &restored, &reconciled, &policies_missed)
+/// Clears what killed runs left, and refuses while a node from one still runs with the key.
+///
+/// `rad node stop` on the user's home cannot reach that node, and two nodes on one key split
+/// its history.
+fn refuse_a_leftover_node(ctx: &Ctx, parent: &Path) -> Result<()> {
+    for left in leftover::sweep(parent) {
+        match left {
+            Leftover::Unknown(folder) => {
+                ctx.term.warn(&format!(
+                    "{} may be left from a run that was stopped, and may hold your key",
+                    folder.display()
+                ));
+                ctx.term
+                    .detail("if no other rad-backup is running, delete that folder");
+            }
+            Leftover::Node(folder) => {
+                let home = network::home_in(&folder);
+                return Err(Error::refused(
+                    format!(
+                        "a node from another restore is running in {}",
+                        home.path().display()
+                    ),
+                    format!(
+                        "if that restore is no longer running, stop its node with `RAD_HOME={} \
+                         rad node stop`, then restore again",
+                        shell_quoted(&home.path().display().to_string())
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Records the archive this home came from.
@@ -583,6 +557,8 @@ enum PolicySource {
     /// Left for `replay_policies`, because a database the installed Radicle cannot read would
     /// also break the `rad` commands that replay it
     Replay,
+    /// The home keeps the ones it has
+    Home,
 }
 
 /// Moves the identity, the config and the databases into place.
@@ -635,6 +611,7 @@ fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySourc
         PolicySource::Copy => {
             install_database(&staging.join("node/policies.db"), &home.policies_db())?;
         }
+        PolicySource::Home => {}
         // A database left by the home `--force` overwrites would merge its policies into the
         // replayed ones
         PolicySource::Replay => {
@@ -745,7 +722,9 @@ fn allowed_config(listed: &str) -> AllowedConfig {
 
 /// Rebuild the cache `rad issue list` and `rad patch list` read, for every restored
 /// repository. Failures only warn, because every repository is already on disk.
-fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
+///
+/// `rad` opens the key for it, with `passphrase` when the user typed one.
+fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizing<String>>) {
     if restored.is_empty() {
         return;
     }
@@ -761,7 +740,9 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
         recache(Cached::Issues, "<rid>"),
         recache(Cached::Patches, "<rid>")
     );
-    let rad = Rad::new(ctx.home.path());
+    let is_key_locked = passphrase.is_none()
+        && SecretKey::read(ctx.home.secret_key()).is_ok_and(|key| key.protection().is_encrypted());
+    let rad = Rad::unlocked(ctx.home.path(), passphrase);
     if !rad.is_available() {
         ctx.term.warn(&format!(
             "{}, so your issues and patches will not show yet",
@@ -798,23 +779,55 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord]) {
     }
     if !failed.is_empty() {
         ctx.term.warn("some issues or patches will not show yet");
+        if is_key_locked {
+            ctx.term.detail(&format!(
+                "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none \
+                 runs, then run `{home} rad auth`"
+            ));
+        }
         for line in &failed {
             ctx.term.detail(line);
         }
     }
 }
 
-/// Quotes `text` as one word for a POSIX shell.
-fn shell_quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 /// What came back out of the bundles, and what did not.
+#[derive(Default)]
 struct Restored {
     repos: Vec<RepoRecord>,
+    /// How each repository stands against the network, by its id. One that was not restored is
+    /// here only when the home has a copy of it, which a node would sign on.
+    standings: BTreeMap<String, Standing>,
     /// Repositories the archive included that are not in the home now. Tracked explicitly, so a
     /// restore that lost one cannot report success.
     dropped: Vec<String>,
+    /// Repository id and file of each copy kept beside the home's storage
+    kept: Vec<(String, PathBuf)>,
+    /// Restored repositories with a copy that should have been kept and was not
+    unkept: BTreeSet<String>,
+    /// Repositories the network's copy of could not be installed, so the home's may be older
+    outdated: BTreeSet<String>,
+    /// Those of them, or of the dropped ones, whose history the comparison found split
+    split: BTreeSet<String>,
+}
+
+impl Restored {
+    /// Records a repository this run could not restore.
+    fn drop_one(&mut self, ctx: &Ctx, rid: &str, planned: Option<&Plan>) {
+        self.dropped.push(rid.to_string());
+        if ctx.home.repository_path(rid).exists() {
+            if planned.is_some_and(|plan| plan.standing == Standing::Split) {
+                self.split.insert(rid.to_string());
+            }
+            self.standings.insert(rid.to_string(), Standing::NotChecked);
+        }
+    }
+
+    fn note_kept(&mut self, rid: &str, to: PathBuf) {
+        if !self.kept.iter().any(|(_, path)| *path == to) {
+            self.kept.push((rid.to_string(), to));
+        }
+    }
 }
 
 /// The warning a restore gives about the object check before opening the first bundle, if any.
@@ -844,15 +857,15 @@ fn bundle_check_notice(reaches: Option<bool>) -> Option<(String, Option<String>)
     }
 }
 
-/// Rebuilds each archived repository from its bundle.
+/// Rebuilds each archived repository from the copy its plan names.
 ///
 /// A repository that fails to restore is reported and skipped, so one malformed object in old
 /// history does not cost every repository after it, the state record and the report.
 fn restore_repositories(
     ctx: &Ctx,
-    staging: &Path,
     manifest: &Manifest,
     settled: &[Settled],
+    plans: &Plans,
 ) -> Result<Restored> {
     let carried: Vec<&RepoRecord> = manifest
         .repos
@@ -860,13 +873,10 @@ fn restore_repositories(
         .filter(|repo| repo.bundle.is_some())
         .collect();
     if carried.is_empty() {
-        return Ok(Restored {
-            repos: Vec::new(),
-            dropped: Vec::new(),
-        });
+        return Ok(Restored::default());
     }
 
-    let git = Git::new();
+    let git = &plans.comparison.git;
     if !git.is_available() {
         ctx.term
             .warn("git is not on PATH, so no repositories were restored");
@@ -874,14 +884,13 @@ fn restore_repositories(
         // deleted on exit. The archive still holds the bundles.
         ctx.term
             .detail("the identity and its policies are in place");
-        ctx.term.detail(
-            "install git and run this same restore again, or follow RESTORE.md inside \
-                     the archive itself",
-        );
-        return Ok(Restored {
-            repos: Vec::new(),
-            dropped: carried.iter().map(|repo| repo.rid.clone()).collect(),
-        });
+        ctx.term
+            .detail("install git, then run this restore again with --force");
+        let mut restored = Restored::default();
+        for repo in carried {
+            restored.drop_one(ctx, &repo.rid, None);
+        }
+        return Ok(restored);
     }
 
     // Said once, before the first bundle, and only when there is a bundle to open
@@ -902,28 +911,154 @@ fn restore_repositories(
         term::count(carried.len(), "repository", "repositories")
     ));
 
-    let mut restored = Vec::new();
-    let mut dropped = Vec::new();
+    let mut restored = Restored::default();
     for repo in carried {
-        match restore_one(ctx, &git, staging, repo) {
-            Ok(()) => restored.push(repo.clone()),
+        match restore_as_planned(repo, plans, &mut restored) {
+            Ok(standing) => {
+                restored.standings.insert(repo.rid.clone(), standing);
+                restored.repos.push(repo.clone());
+            }
             Err(e) => {
                 ctx.term
                     .fail(&format!("{} could not be restored", repo.display_name()));
                 ctx.term.detail(&e.to_string());
-                dropped.push(repo.rid.clone());
+                restored.drop_one(ctx, &repo.rid, plans.by_rid.get(&repo.rid));
             }
         }
     }
-    Ok(Restored {
-        repos: restored,
-        dropped,
-    })
+    Ok(restored)
 }
 
-/// Restores one repository, leaving the caller to decide what a failure costs.
-fn restore_one(ctx: &Ctx, git: &Git, staging: &Path, repo: &RepoRecord) -> Result<()> {
-    let bundle = staging.join(git::bundle_entry(&repo.rid));
+/// Restores one repository as planned, and returns how the installed copy stands.
+///
+/// A copy from the network that cannot be installed, as when git refuses an object some peer
+/// wrote, does not cost the user the repository. The best of the other copies is installed.
+fn restore_as_planned(
+    repo: &RepoRecord,
+    plans: &Plans,
+    restored: &mut Restored,
+) -> Result<Standing> {
+    let comparison = &plans.comparison;
+    let plan = plans
+        .by_rid
+        .get(&repo.rid)
+        .expect("every archived repository was planned");
+    comparison.set_the_homes_aside(repo, plan, restored)?;
+    // Only a failed install falls back. Once the newest copy is in, whatever fails after it must
+    // not put an older one over it.
+    let failed = match comparison.install(repo, &plan.source) {
+        Ok(()) => return Ok(comparison.keep_the_others(repo, plan, restored)),
+        Err(e) if matches!(plan.source, Source::Network(_)) => e,
+        Err(e) => return Err(e),
+    };
+    // The home is read again, because the failed install can have written newer refs into it
+    let mut second = comparison.plan(repo, comparison.held(repo), &Fetched::default());
+    let instead = match second.source {
+        Source::Home => "this restore leaves the copy in this home as it is now",
+        _ => "this restore tries the archive's",
+    };
+    restored.outdated.insert(repo.rid.clone());
+    if [plan.standing, second.standing].contains(&Standing::Split) {
+        restored.split.insert(repo.rid.clone());
+    }
+    comparison.ctx.term.warn(&format!(
+        "the network's copy of {} could not be installed, so {instead}: {failed}",
+        repo.display_name()
+    ));
+    comparison.ctx.term.detail(
+        "fix that and run this restore again with --force, or restore into a new folder with \
+         --home. If neither helps, see \"Checking a repository yourself\" in the README",
+    );
+    for (i, clone) in plans.fetched.copies_of(&repo.rid).iter().enumerate() {
+        second
+            .keep
+            .push(comparison.bundled(repo, clone, Place::Network, i)?);
+    }
+    comparison.set_the_homes_aside(repo, &second, restored)?;
+    comparison.install(repo, &second.source)?;
+    comparison.keep_the_others(repo, &second, restored);
+    // Not even a split stands here, because the side in the home is not the network's and the
+    // node must not sign it
+    Ok(Standing::NotChecked)
+}
+
+/// The folder of the home for copies a restore did not install. Outside `storage`, because a
+/// node refuses to start over a name there that is not a repository id, and never as refs in the
+/// restored repository, because a node offers every ref there to other nodes.
+const KEPT_DIR: &str = "kept-by-restore";
+
+/// Copies a bundle into [`KEPT_DIR`] and returns where it is.
+fn keep(ctx: &Ctx, rid: &str, other: &Kept) -> Result<PathBuf> {
+    let directory = ctx.home.path().join(KEPT_DIR);
+    if !directory.is_dir() {
+        crate::perms::create_private_dir(&directory)?;
+    }
+    let name = format!(
+        "{}-from-{}",
+        rid.strip_prefix("rad:").unwrap_or(rid),
+        other.label
+    );
+    let extension = match other.copy.is_dir() {
+        true => "",
+        false => ".bundle",
+    };
+    let mut to = directory.join(format!("{name}{extension}"));
+    // When an install fails half way, the home's copy is set aside a second time. The first one
+    // is from before that install wrote anything, so it is not replaced.
+    if other.place == Place::Home && to.exists() {
+        to = directory.join(format!("{name}-2{extension}"));
+    }
+    let mut partial = to.as_os_str().to_os_string();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let copied = copy_one(&other.copy, &partial)
+        .and_then(|()| std::fs::rename(&partial, &to).map_err(|e| Error::io(&to, e)));
+    if let Err(e) = copied {
+        let _ = match other.copy.is_dir() {
+            true => std::fs::remove_dir_all(&partial),
+            false => std::fs::remove_file(&partial),
+        };
+        return Err(e);
+    }
+    Ok(to)
+}
+
+/// Copies a bundle, or a repository's folder.
+fn copy_one(from: &Path, to: &Path) -> Result<()> {
+    if from.is_dir() {
+        return copy_folder(from, to);
+    }
+    let mut source = std::fs::File::open(from).map_err(|e| Error::io(from, e))?;
+    let mut into = crate::perms::create_private_file(to)?;
+    std::io::copy(&mut source, &mut into).map_err(|e| Error::io(to, e))?;
+    into.sync_all().map_err(|e| Error::io(to, e))
+}
+
+/// Copies a repository's folder, files and folders only.
+fn copy_folder(from: &Path, to: &Path) -> Result<()> {
+    crate::perms::create_private_dir(to)?;
+    for entry in std::fs::read_dir(from).map_err(|e| Error::io(from, e))? {
+        let entry = entry.map_err(|e| Error::io(from, e))?;
+        let (path, to) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().map_err(|e| Error::io(&path, e))?;
+        if kind.is_dir() {
+            copy_folder(&path, &to)?;
+        } else if kind.is_file() {
+            std::fs::copy(&path, &to).map_err(|e| Error::io(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Restores one repository from `bundle`, leaving the caller to decide what a failure costs.
+fn restore_one(
+    ctx: &Ctx,
+    git: &Git,
+    staging: &Path,
+    repo: &RepoRecord,
+    bundle: &Path,
+    head: Option<&str>,
+) -> Result<()> {
     let target = ctx.home.repository_path(&repo.rid);
     // A link at the repository's own name is refused before anything resolves it. `exists`
     // follows a link, `git init --bare` initialises wherever it points, and the archive names
@@ -943,8 +1078,8 @@ fn restore_one(ctx: &Ctx, git: &Git, staging: &Path, repo: &RepoRecord) -> Resul
 
     let put_back = || -> Result<()> {
         git.init_bare(&target)?;
-        git.unbundle(&target, &bundle)?;
-        if let Some(head) = &repo.head {
+        git.unbundle(&target, bundle)?;
+        if let Some(head) = head {
             // A bad HEAD is skipped, as the shipped script does, because the history is
             // already unbundled and a wrong pointer must not cost the refs it points at
             if git::names_a_ref(head) {
@@ -1018,289 +1153,353 @@ fn restore_one(ctx: &Ctx, git: &Git, staging: &Path, repo: &RepoRecord) -> Resul
     }
 }
 
-/// What a whole run's comparison found.
-///
-/// `ahead_of_someone` is a second answer per repository, which a single standing cannot
-/// carry. See `Comparison`.
-#[derive(Default)]
-struct Reconciled {
-    standings: BTreeMap<String, Standing>,
-    ahead_of_someone: BTreeSet<String>,
+/// What this restore does with each archived repository, decided before anything is written.
+struct Plans<'a> {
+    comparison: Comparison<'a>,
+    by_rid: BTreeMap<String, Plan>,
+    fetched: Fetched,
     wanted: NetworkCheck,
 }
 
-/// Whether this run meant to ask the network anything.
-///
-/// A repository nothing came back for costs the exit code, unless `--no-sync` asked for
-/// no comparison. The standings look the same either way, so the intent is carried here.
-#[derive(Default, Debug, PartialEq, Eq)]
+struct Plan {
+    standing: Standing,
+    source: Source,
+    /// Copies holding something the source lacks
+    keep: Vec<Kept>,
+}
+
+/// The copy of a repository that ends up in the home.
+enum Source {
+    Archive,
+    /// A clone in this run's working files
+    Network(PathBuf),
+    /// What the home already holds, under `--force`
+    Home,
+    /// Nothing is installed, because writing would lose commits only the home holds
+    Unsafe(String),
+}
+
+/// A bundle to keep in the home, and what its file name says about where it came from.
+struct Kept {
+    place: Place,
+    label: String,
+    /// A bundle, or the repository's own folder when git could not bundle it
+    copy: PathBuf,
+}
+
+/// Whether this run meant to ask the network anything. Only the advice depends on it, because
+/// a repository nobody checked can be behind the network whatever the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NetworkCheck {
     /// The run put the repositories to the network, or tried to.
-    #[default]
     Wanted,
     /// Nothing was compared, as `--no-sync` asked.
     Declined,
 }
 
-/// Compares each restored repository with what other nodes hold of its signed refs.
+/// Compares every archived repository with the network's copies and the home's, and picks which
+/// one to install.
 ///
-/// Signed refs are a chain. Writing on top of an archived copy that is behind the network
-/// signs a second history for the user's own namespace, a divergence that never resolves. The fetch
-/// only makes the node's record current, and `classify` reads the verdict from that record.
-fn reconcile(ctx: &Ctx, manifest: &Manifest, restored: &[RepoRecord]) -> Result<Reconciled> {
-    if restored.is_empty() {
-        return Ok(Reconciled::default());
-    }
-    let node_id = &manifest.identity.node_id;
-
-    let rad = Rad::new(ctx.home.path());
-    if !rad.is_available() {
-        ctx.term.warn(&format!(
-            "{}, so nothing was compared with the network",
-            crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
-        ));
-        ctx.term.detail(
-            "install rad. Before you write, clone each repository into a new, empty RAD_HOME \
-                 to check what the network holds",
-        );
-        return Ok(nothing_compared(restored, NetworkCheck::Wanted));
-    }
-    let mut standings = Reconciled::default();
-
-    // The baseline is the home's record before the node started below writes to it, never
-    // staging's, because `node.db` rides in an archive only under `--with-node-db`. An empty
-    // baseline reads stale rows as fresh, and the report asks for an announce that could
-    // publish a divergence. A fresh node replays a day of gossip, an old one months
-    // (`INITIAL_SUBSCRIBE_BACKLOG_DELTA`). Revisit if heartwood makes either window unbounded.
-    let baseline = match crate::db::read_synced_heads(&ctx.home.node_db(), node_id) {
-        Ok(baseline) => Some(baseline),
-        Err(e) => {
-            ctx.term.warn(&format!(
-                "rad-backup could not read what your node recorded before the restore ({e}). \
-                 It will not list any repository as holding work to announce."
-            ));
-            None
-        }
+/// Signed refs are a chain, and signing on a copy the network has passed starts a second one
+/// that no node accepts. Restoring an old copy is enough for that, because a starting node signs
+/// some refs again unasked. So the newest copy is the one installed, wherever it is.
+fn plan_repositories<'a>(
+    ctx: &'a Ctx,
+    scratch: &'a Scratch,
+    staging: &'a Path,
+    manifest: &'a Manifest,
+    wanted: NetworkCheck,
+) -> Result<Plans<'a>> {
+    let node_id = manifest.identity.node_id.as_str();
+    let mut plans = Plans {
+        comparison: Comparison {
+            ctx,
+            git: Git::new(),
+            scratch,
+            staging,
+            node_id,
+            now: crate::cmd::rfc3339_stamp(jiff::Timestamp::now()).replace([':', '-'], ""),
+            taken: manifest
+                .created
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect(),
+        },
+        by_rid: BTreeMap::new(),
+        fetched: Fetched::default(),
+        wanted,
     };
-    // Restore refuses to begin under a running node and the comparison needs one, so the node
-    // is started here and stopped afterwards. It starts only when known to be down, because a
-    // second node on one key is the divergence this comparison exists to prevent.
-    let started_here = if !ctx.home.probe_node_state().is_stopped() {
-        false
-    } else {
-        ctx.term
-            .step("starting the node to compare the restored repositories with the network");
-        // Reported, never propagated, because the identity, repositories and policies are on
-        // disk and an escaping error would lose the report of what did not come back
-        let started = match rad.start_node() {
-            Ok(started) => started,
-            Err(e) => {
-                ctx.term
-                    .warn(&format!("`rad node start` could not be run: {e}"));
-                false
+    let carried: Vec<&RepoRecord> = manifest
+        .repos
+        .iter()
+        .filter(|repo| repo.bundle.is_some())
+        .collect();
+    // Without git no repository is restored either
+    if carried.is_empty() || !plans.comparison.git.is_available() {
+        return Ok(plans);
+    }
+
+    match wanted {
+        NetworkCheck::Declined => ctx
+            .term
+            .warn("--no-sync: nothing was compared with the network"),
+        // One the user had no work in is asked about too, because that holds only until the day
+        // the archive was taken
+        NetworkCheck::Wanted => {
+            if let Some(fetched) = network::fetch(ctx, staging, scratch.path(), node_id, &carried)?
+            {
+                plans.fetched = fetched;
             }
+        }
+    }
+    for repo in carried {
+        let held = plans.comparison.held(repo);
+        let plan = plans.comparison.plan(repo, held, &plans.fetched);
+        plans.by_rid.insert(repo.rid.clone(), plan);
+    }
+    Ok(plans)
+}
+
+/// What planning one repository needs to know about the run.
+struct Comparison<'a> {
+    ctx: &'a Ctx,
+    git: Git,
+    scratch: &'a Scratch,
+    staging: &'a Path,
+    node_id: &'a str,
+    /// When the archive was taken, in the letters and digits a file name can hold
+    taken: String,
+    /// When this run started, in the same form
+    now: String,
+}
+
+impl Comparison<'_> {
+    /// What the home holds of a repository, under `--force`. Only one that is really there is
+    /// read, because `restore_one` refuses a link.
+    fn held(&self, repo: &RepoRecord) -> Option<Copy> {
+        let path = self.ctx.home.repository_path(&repo.rid);
+        (path.is_dir() && !is_a_link(&path)).then(|| Copy {
+            place: Place::Home,
+            head: network::own_head(&self.git, &path, self.node_id),
+        })
+    }
+
+    /// Picks the copy to install. Every other copy that holds something the picked one lacks is
+    /// kept, whoever wrote it.
+    fn plan(&self, repo: &RepoRecord, held: Option<Copy>, fetched: &Fetched) -> Plan {
+        let mut copies = Vec::new();
+        let mut paths = Vec::new();
+        for clone in fetched.copies_of(&repo.rid) {
+            copies.push(Copy {
+                place: Place::Network,
+                head: network::own_head(&self.git, clone, self.node_id),
+            });
+            paths.push(clone.clone());
+        }
+        if let Some(held) = held {
+            copies.push(held);
+            paths.push(self.ctx.home.repository_path(&repo.rid));
+        }
+        copies.push(Copy {
+            place: Place::Archive,
+            head: repo.sigrefs.get(self.node_id).cloned(),
+        });
+        paths.push(self.scratch.path_of("archived"));
+
+        let archived = self.staging.join(git::bundle_entry(&repo.rid));
+        let tips = |copy: usize| -> Result<BTreeSet<String>> {
+            let refs = match copies[copy].place {
+                Place::Archive => self.git.bundle_refs(&archived)?,
+                Place::Network | Place::Home => self.git.refs(&paths[copy])?,
+            };
+            Ok(refs.into_iter().map(|r| r.oid).collect())
         };
-        if !started || !wait_for_node(ctx) {
-            ctx.term
-                .warn("the node would not start, so nothing was compared with the network");
-            ctx.term.detail(
-                "before you write, clone each repository into a new, empty RAD_HOME to check \
-                     what the network holds",
-            );
-            return Ok(nothing_compared(restored, NetworkCheck::Wanted));
-        }
-        true
-    };
-
-    compare_with_network(
-        ctx,
-        manifest,
-        restored,
-        baseline.as_ref(),
-        &rad,
-        &mut standings.standings,
-        &mut standings.ahead_of_someone,
-    );
-
-    if started_here {
-        ctx.term.step("stopping the node again");
-        // Reported, never propagated, because the standings are this function's answer and a
-        // failed stop must not stand in front of them
-        if !matches!(rad.stop_node(), Ok(true)) {
-            ctx.term
-                .warn("the node started for this check would not stop");
-            ctx.term
-                .detail("stop it with `rad node stop` if you meant it to stay down");
-        }
-    }
-    Ok(standings)
-}
-
-/// Whether the node answered on its control socket before `NODE_START_TIMEOUT` elapsed.
-///
-/// `rad node start` returns as soon as the daemon forks, so a query fired straight after it
-/// fails, and every repository would read `CouldNotAsk` on a node that is merely slow.
-#[cfg(unix)]
-fn wait_for_node(ctx: &Ctx) -> bool {
-    let deadline = std::time::Instant::now() + NODE_START_TIMEOUT;
-    while std::time::Instant::now() < deadline {
-        if ctx.home.probe_node_state().is_running() {
-            return true;
-        }
-        std::thread::sleep(NODE_START_POLL);
-    }
-    false
-}
-
-/// Returns `true` at once, because without a control socket to poll the unix wait could only
-/// time out on a node that may be up. The fetches then fail per repository, each saying so.
-#[cfg(not(unix))]
-fn wait_for_node(_ctx: &Ctx) -> bool {
-    true
-}
-
-/// What one repository's comparison found.
-///
-/// The two answers are facts about different nodes. A repository can be ahead of one seed and
-/// unknown to another, and keeping only the worse would drop work whose only other copy is the
-/// archive from the push-first list.
-struct Comparison {
-    standing: Standing,
-    /// Whether some node's recorded head is an ancestor of the archive's, so the archive holds
-    /// work that node lacks.
-    someone_is_behind: bool,
-}
-
-/// Where a row in the node's record came from, which decides what may be read out of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// Some node wrote it while this restore was running.
-    AnnouncedSinceRestore,
-    /// The home held it before this run began, from the archive's or the machine's node.db.
-    CameWithTheArchive,
-}
-
-/// Decides where the archive's signed refs stand against what other nodes say they hold.
-///
-/// `held` comes from the node's record of announcements, never from local storage. A fetch
-/// over a repository already in storage ignores the local peer's own key, so local refs stay
-/// as the archive wrote them however far the network has moved. Writing on top of a copy
-/// another node has moved past makes the user's peer history diverge, with no undo.
-///
-/// `is_ancestor` is a closure so tests need no repository on disk.
-fn classify<F>(held: &Evidence, mut is_ancestor: F) -> Result<Comparison>
-where
-    F: FnMut(&str) -> Result<Answer>,
-{
-    // The record was read and holds nothing against this copy, which is exactly what
-    // `NothingSaysOtherwise` claims
-    let mut standing = Standing::NothingSaysOtherwise;
-    let mut someone_is_behind = false;
-    for (origin, head) in held.rows() {
-        standing = standing.worse_of(if !git::names_an_oid(head) {
-            // `merge-base` takes no `--`, so a row shaped like a flag would be read as one. A
-            // malformed row is an unreadable database, not evidence of a divergence.
-            Standing::CouldNotAsk
-        } else {
-            match is_ancestor(head)? {
-                // The peer's head is in the archived history, so the archive holds work it
-                // lacks. A row the archive included may be stale, since that node can pass this
-                // copy without a word, so only a fresh row earns "push this first".
-                Answer::Yes => match origin {
-                    Origin::AnnouncedSinceRestore => {
-                        someone_is_behind = true;
-                        Standing::ArchiveIsAhead
+        // The archive's copy is unpacked only when a question needs it, and at most once,
+        // because it doubles what the repository takes on disk
+        let mut unpacked = None;
+        let mut said_already = false;
+        let ask = |question: Question, one: usize, other: usize| -> Result<Answer> {
+            let missing: Vec<String> = match question {
+                Question::OwnWork => Vec::new(),
+                Question::EveryTip => match (tips(one), tips(other)) {
+                    (Ok(here), Ok(there)) => there.difference(&here).cloned().collect(),
+                    (Err(e), _) | (_, Err(e)) => {
+                        return Ok(Answer::CouldNotAsk { said: e.one_line() });
                     }
-                    Origin::CameWithTheArchive => Standing::ArchiveIsAheadOfAStaleRecord,
                 },
-                // The peer's head is not in the archived history, so work signed under this
-                // key is missing here. That reading never decays, so a row of any age counts.
-                // `resolve_git_failure` maps a head proven absent to this answer.
-                Answer::No => Standing::PeerHoldsOther,
-                // `git` could not run or open the repository, which says nothing about any
-                // peer and must not cost exit 3 and a divergence warning
-                Answer::CouldNotAsk { .. } => Standing::CouldNotAsk,
+            };
+            if question == Question::EveryTip && missing.is_empty() {
+                return Ok(Answer::Yes);
+            }
+            if copies[one].place == Place::Archive {
+                let opened = unpacked.get_or_insert_with(|| {
+                    self.git.init_bare(&paths[one])?;
+                    self.git.unbundle(&paths[one], &archived)
+                });
+                if let Err(e) = opened {
+                    return Ok(Answer::CouldNotAsk { said: e.one_line() });
+                }
+            }
+            if question == Question::EveryTip {
+                // A tip git cannot answer for counts as lacking, because a file too many costs
+                // less than a commit too few
+                let is_whole = missing
+                    .iter()
+                    .all(|oid| matches!(self.git.is_under_a_ref(&paths[one], oid), Ok(true)));
+                return Ok(match is_whole {
+                    true => Answer::Yes,
+                    false => Answer::No,
+                });
+            }
+            let head = |copy: usize| copies[copy].head.as_deref().unwrap_or_default();
+            let answer = network::history_holds(&self.git, &paths[one], head(one), head(other))?;
+            if let Answer::CouldNotAsk { said } = &answer
+                && !std::mem::replace(&mut said_already, true)
+            {
+                self.ctx.term.warn(&format!(
+                    "git could not compare the copies of {}: {said}",
+                    repo.rid
+                ));
+            }
+            Ok(answer)
+        };
+        let is_answered = fetched.is_answered(&repo.rid);
+        let is_elsewhere = !fetched.unasked_about(&repo.rid).is_empty();
+        let choice = network::choose(&copies, is_answered, is_elsewhere, ask);
+        let _ = std::fs::remove_dir_all(self.scratch.path_of("archived"));
+        let choice = choice.unwrap_or_else(|e| {
+            // `git` itself could not run. The first copy is the network's or the home's when
+            // there is one, so nothing newer is written over.
+            self.ctx
+                .term
+                .warn(&format!("{} could not be compared: {e}", repo.rid));
+            network::Choice {
+                winner: 0,
+                standing: Standing::NotChecked,
+                keep: (1..copies.len()).collect(),
             }
         });
-    }
-    Ok(Comparison {
-        standing,
-        someone_is_behind,
-    })
-}
 
-/// What other nodes have said they hold of one repository's signed refs that differs from
-/// the archive, split by whether the row predates this run.
-///
-/// A row that agrees with the archive is left out, because heartwood rewrites a row only when
-/// a peer announces a different head, so an agreeing row may be the archive's own. Only the
-/// divergence reading, which cannot decay, may be taken from a row that predates this run.
-#[derive(Default)]
-struct Evidence {
-    announced_since_restore: BTreeSet<String>,
-    came_with_the_archive: BTreeSet<String>,
-}
-
-impl Evidence {
-    /// Every row worth asking `git` about, with its origin.
-    fn rows(&self) -> impl Iterator<Item = (Origin, &String)> {
-        self.announced_since_restore
-            .iter()
-            .map(|head| (Origin::AnnouncedSinceRestore, head))
-            .chain(
-                self.came_with_the_archive
-                    .iter()
-                    .map(|head| (Origin::CameWithTheArchive, head)),
-            )
-    }
-}
-
-/// What the node's record held for one repository before this run could add to it.
-enum Before<'a> {
-    /// These heads and no others, read from the home before the node was started.
-    Held(Option<&'a BTreeSet<String>>),
-    /// Not known, so every row reads as already there. That reading claims less, withholding
-    /// "push this first" and keeping the divergence verdict.
-    Unknown,
-}
-
-impl Before<'_> {
-    fn holds(&self, head: &str) -> bool {
-        match self {
-            Self::Held(heads) => heads.is_some_and(|heads| heads.contains(head)),
-            Self::Unknown => true,
+        let mut source = match copies[choice.winner].place {
+            Place::Archive => Source::Archive,
+            Place::Network => Source::Network(paths[choice.winner].clone()),
+            Place::Home => Source::Home,
+        };
+        let mut keep = Vec::new();
+        for other in choice.keep {
+            match self.bundled(repo, &paths[other], copies[other].place, other) {
+                Ok(bundle) => keep.push(bundle),
+                Err(e) if copies[other].place == Place::Home => {
+                    source = Source::Unsafe(e.one_line());
+                }
+                Err(e) => self.ctx.term.warn(&format!(
+                    "another node's copy of {} could not be kept: {e}",
+                    repo.rid
+                )),
+            }
+        }
+        Plan {
+            standing: choice.standing,
+            source,
+            keep,
         }
     }
-}
 
-/// Splits the rows `recorded` holds for one repository by whether `before` already held
-/// them, leaving out rows that agree with `archived`.
-///
-/// The split is on the head alone, because `read_synced_heads` drops the node column. A
-/// second node announcing a head already on record then reads as old, which only withholds
-/// "push this first", the safe direction.
-fn evidence_against(
-    archived: &str,
-    recorded: Option<&BTreeSet<String>>,
-    before: Before,
-) -> Evidence {
-    let Some(recorded) = recorded else {
-        return Evidence::default();
-    };
-    let mut evidence = Evidence::default();
-    for head in recorded {
-        // Two spellings of one commit are one commit, and comparing them would report
-        // unpushed work that does not exist
-        if git::same_oid(head, archived) {
-            continue;
+    /// A copy as a bundle to keep, with a name that says where it came from.
+    fn bundled(&self, repo: &RepoRecord, copy: &Path, place: Place, nth: usize) -> Result<Kept> {
+        let label = match place {
+            Place::Archive => {
+                return Ok(Kept {
+                    place,
+                    label: format!("backup-{}", self.taken),
+                    copy: self.staging.join(git::bundle_entry(&repo.rid)),
+                });
+            }
+            Place::Network => format!("network-{nth}"),
+            Place::Home => "home".to_string(),
+        };
+        let z = repo.rid.strip_prefix("rad:").unwrap_or(&repo.rid);
+        let bundle = self.scratch.path_of(&format!("{z}-{label}.bundle"));
+        let copy = match self.git.bundle(copy, &bundle) {
+            Ok(()) => bundle,
+            // A clone is this run's own, so its folder can be kept as it is
+            Err(_) if place == Place::Network => copy.to_path_buf(),
+            Err(e) => return Err(e),
+        };
+        Ok(Kept {
+            place,
+            label: format!("{label}-{}", self.now),
+            copy,
+        })
+    }
+
+    /// Keeps the home's copy when the plan says so. It goes first, because the install writes
+    /// over it, and a failure stops the install.
+    fn set_the_homes_aside(
+        &self,
+        repo: &RepoRecord,
+        plan: &Plan,
+        restored: &mut Restored,
+    ) -> Result<()> {
+        for other in plan.keep.iter().filter(|other| other.place == Place::Home) {
+            restored.note_kept(&repo.rid, keep(self.ctx, &repo.rid, other)?);
         }
-        if before.holds(head) {
-            evidence.came_with_the_archive.insert(head.clone());
-        } else {
-            evidence.announced_since_restore.insert(head.clone());
+        Ok(())
+    }
+
+    /// Writes the planned copy into the home.
+    fn install(&self, repo: &RepoRecord, source: &Source) -> Result<()> {
+        let (ctx, git, staging) = (self.ctx, &self.git, self.staging);
+        match source {
+            Source::Archive => {
+                let bundle = staging.join(git::bundle_entry(&repo.rid));
+                restore_one(ctx, git, staging, repo, &bundle, repo.head.as_deref())
+            }
+            // Installed through a bundle like the archive's copy, so the object check and the
+            // link refusal are the same for both, and `--temp-dir` may be on another disk
+            Source::Network(clone) => {
+                let bundle = self.scratch.path_of("network.bundle");
+                git.bundle(clone, &bundle)?;
+                let head = git.head_target(clone)?;
+                restore_one(ctx, git, staging, repo, &bundle, head.as_deref())
+            }
+            Source::Home => Ok(()),
+            Source::Unsafe(why) => Err(Error::refused(
+                format!("the copy already in the home could not be set aside: {why}"),
+                "restore into a different --home",
+            )),
         }
     }
-    evidence
+
+    /// Keeps the copies that did not come from the home, and returns how the installed one
+    /// stands.
+    ///
+    /// The planned copy is in the home by now, so a failure here is no failed restore. It is not
+    /// an all-clear either, because commits the installed copy lacks are only in the archive or
+    /// on the network.
+    fn keep_the_others(&self, repo: &RepoRecord, plan: &Plan, restored: &mut Restored) -> Standing {
+        let mut standing = plan.standing;
+        for other in plan.keep.iter().filter(|other| other.place != Place::Home) {
+            match keep(self.ctx, &repo.rid, other) {
+                Ok(to) => restored.note_kept(&repo.rid, to),
+                Err(e) => {
+                    let term = &self.ctx.term;
+                    term.warn(&format!(
+                        "a copy of {} with commits that the one in this home does not have could \
+                         not be kept aside: {e}",
+                        repo.display_name()
+                    ));
+                    term.detail("fix that, then run this restore again with --force");
+                    restored.unkept.insert(repo.rid.clone());
+                    // A split or work of the user's that no node has stays the graver news
+                    if !matches!(standing, Standing::Split | Standing::Ahead) {
+                        standing = Standing::NotChecked;
+                    }
+                }
+            }
+        }
+        standing
+    }
 }
 
 /// The repository id in the form heartwood's tables use, with the `rad:` prefix.
@@ -1318,278 +1517,27 @@ fn prefixed_rid(rid: &str) -> String {
 /// How heartwood's own tables spell a repository id.
 const RID_PREFIX: &str = "rad:";
 
-/// How long to let other nodes say what they hold, once the fetches are done.
-const GOSSIP_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// What other nodes have told this one they hold, after a moment for them to say it.
+/// The policies an unpacked archive lists in `policies.json`, or `None` when it lists none.
 ///
-/// A refs announcement arrives on its own schedule after `rad sync --fetch` returns, and a
-/// read made at once sees only what the archive included. The wait is flat because a peer that
-/// agrees writes no row, so nothing ever signals that the answers are in.
-fn what_others_hold(ctx: &Ctx, node_id: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
-    ctx.term.step(&format!(
-        "waiting {} seconds for other nodes to report what they hold",
-        GOSSIP_WINDOW.as_secs()
-    ));
-    std::thread::sleep(GOSSIP_WINDOW);
-    read_what_others_hold(&ctx.term, &ctx.home.node_db(), node_id)
-}
-
-/// Reads what other nodes have said they hold, without the wait.
-///
-/// Returns `None` when the record cannot be read or matched, because an error would cost the
-/// report of which repositories did not come back, which no later command can reconstruct.
-fn read_what_others_hold(
-    term: &term::Term,
-    node_db: &Path,
-    node_id: &str,
-) -> Option<BTreeMap<String, BTreeSet<String>>> {
-    match crate::db::read_synced_heads(node_db, node_id) {
-        // A table that reads but whose repository ids this build does not spell would miss
-        // every lookup, and every miss reads as "nothing reported otherwise"
-        Ok(held) if !held.is_empty() && !held.keys().any(|repo| repo.starts_with(RID_PREFIX)) => {
-            term.warn(
-                "the node's database spells repository ids in a way this rad-backup does not \
-                 recognise, so nothing was compared",
-            );
-            None
-        }
-        // A table this build cannot read comes back empty, which would also reassure. The
-        // drift is asked about for this read alone, so another reader's drift cannot discard
-        // a good record. `main` prints which table moved.
-        Ok(_) if crate::db::saw_schema_drift_in(node_db, "sync status table") => {
-            term.warn(
-                "this rad-backup cannot read part of the node's database, so nothing was compared",
-            );
-            None
-        }
-        Ok(held) => Some(held),
-        Err(e) => {
-            term.warn(&format!(
-                "what other nodes reported holding could not be read: {e}"
-            ));
-            None
-        }
-    }
-}
-
-/// Reads a `git` failure as either the peer's head being absent or this disk being unreadable.
-///
-/// `merge-base` exits 128 both for a peer head missing here, which is the divergence hazard, and for
-/// a broken repository. The archived head is the control, so a store that cannot produce it
-/// either is read as broken. `merge-base --is-ancestor A A` is no control, because it answers
-/// on equality without opening an object.
-///
-/// A fetch that wrote a second pack holding only the peer's head still reads as the divergence.
-/// Revisit if `git` grows a cheap way to tell a failed lookup from an empty one.
-fn resolve_git_failure(
-    git: &Git,
-    git_dir: &Path,
-    head: &str,
-    store_holds_the_archived_head: bool,
-    answer: Answer,
-) -> Result<Answer> {
-    if !matches!(answer, Answer::CouldNotAsk { .. }) {
-        return Ok(answer);
-    }
-    if git.holds_object(git_dir, head)? != Answer::No {
-        return Ok(answer);
-    }
-    if store_holds_the_archived_head {
-        return Ok(Answer::No);
-    }
-    Ok(answer)
-}
-
-/// Every restored repository, with nothing compared about it.
-///
-/// Each repository gets a standing, so `--json` never shows empty lists for a run that asked
-/// the network nothing.
-fn nothing_compared(restored: &[RepoRecord], wanted: NetworkCheck) -> Reconciled {
-    Reconciled {
-        wanted,
-        standings: restored
-            .iter()
-            .map(|repo| {
-                // Private repositories stay `NothingToCompare`, so a home of them is not told
-                // every comparison failed and sent to run a fetch that cannot succeed
-                let standing = if no_node_can_hold(repo) {
-                    Standing::NothingToCompare
-                } else {
-                    Standing::CouldNotAsk
-                };
-                (repo.rid.clone(), standing)
-            })
-            .collect(),
-        ahead_of_someone: BTreeSet::new(),
-    }
-}
-
-/// The standing for a repository the archive holds no signed refs of this identity for.
-///
-/// Any row says a node holds signed refs under this key that this copy lacks, which is the
-/// divergence hazard whatever the heads. A repository first written after the backup has this shape.
-fn without_a_head_of_ours(recorded: Option<&BTreeSet<String>>) -> Standing {
-    match recorded {
-        Some(heads) if !heads.is_empty() => Standing::PeerHoldsOther,
-        _ => Standing::NothingSaysOtherwise,
-    }
-}
-
-/// Whether no node will ever hold signed refs of this identity for the repository, because it
-/// is announced to nobody, delegated to this identity alone and allowed to nobody.
-///
-/// An archive holding no signed refs of this identity does not qualify, because a repository
-/// first written after the backup can have them on a seed. The archive's identity document is
-/// read, so a delegate added since is missed, and the report says who was not asked.
-fn no_node_can_hold(repo: &RepoRecord) -> bool {
-    // Private alone is not enough, because `rad sync --fetch` reaches a private repository's
-    // delegates and allowed peers, and a collaborator's copy can be ahead of this one
-    repo.has_nowhere_to_fetch_from()
-}
-
-/// Compares each restored repository with the network, recording a standing for every one.
-///
-/// Never returns an error, because it runs after everything is on disk, and an error escaping
-/// would lose the report of which repositories did not come back.
-fn compare_with_network(
-    ctx: &Ctx,
-    manifest: &Manifest,
-    restored: &[RepoRecord],
-    baseline: Option<&BTreeMap<String, BTreeSet<String>>>,
-    rad: &Rad,
-    standings: &mut BTreeMap<String, Standing>,
-    ahead_of_someone: &mut BTreeSet<String>,
-) {
-    let git = Git::new();
-    let node_id = &manifest.identity.node_id;
-
-    ctx.term.step(&format!(
-        "comparing {} with the network",
-        term::count(restored.len(), "repository", "repositories")
-    ));
-    let timeout = rad
-        .version()
-        .ok()
-        .as_deref()
-        .and_then(crate::rad::fetch_timeout);
-    if timeout.is_none() {
-        ctx.term.warn(
-            "could not read which version of rad this is, so each fetch gets rad's default \
-             timeout, and a large repository may not be compared",
-        );
-    }
-    let mut fetched = Vec::new();
-    for repo in restored {
-        // A repository no node can hold is not fetched, because the fetch would fail and
-        // report the feature working as a fault
-        if no_node_can_hold(repo) {
-            standings.insert(repo.rid.clone(), Standing::NothingToCompare);
-            continue;
-        }
-        // `None` is a repository the archive holds no signed refs of this identity for. It is
-        // still fetched, because any row for it is work signed under this key missing here.
-        let archived = repo.sigrefs.get(node_id);
-        // The manifest is unvouched for, and `merge-base` takes no `--`, so an archived value
-        // shaped like a flag or a revision expression is not compared. One bad oid marks its
-        // own repository `CouldNotAsk` and leaves the rest to be compared.
-        if archived.is_some_and(|archived| !git::names_an_oid(archived)) {
-            standings.insert(repo.rid.clone(), Standing::CouldNotAsk);
-            continue;
-        }
-        match rad.fetch(&repo.rid, timeout.as_deref()) {
-            Ok(true) => fetched.push((repo, archived)),
-            Ok(false) => {
-                standings.insert(repo.rid.clone(), Standing::CouldNotAsk);
-            }
-            Err(e) => {
-                ctx.term
-                    .warn(&format!("{} could not be fetched: {e}", repo.rid));
-                standings.insert(repo.rid.clone(), Standing::CouldNotAsk);
-            }
-        }
-    }
-    if fetched.is_empty() {
-        return;
-    }
-
-    let held = what_others_hold(ctx, node_id);
-    for (repo, archived) in fetched {
-        let Some(held) = &held else {
-            standings.insert(repo.rid.clone(), Standing::CouldNotAsk);
-            continue;
-        };
-        let rid = prefixed_rid(&repo.rid);
-        let recorded = held.get(&rid);
-        let Some(archived) = archived else {
-            standings.insert(repo.rid.clone(), without_a_head_of_ours(recorded));
-            continue;
-        };
-        let path = ctx.home.repository_path(&repo.rid);
-        let before = match baseline {
-            Some(baseline) => Before::Held(baseline.get(&rid)),
-            None => Before::Unknown,
-        };
-        let evidence = evidence_against(archived, recorded, before);
-        // The control is the archived head, so it is asked at most once per repository, and
-        // only when a `git` failure needs reading
-        let mut control = None;
-        // One warning per repository, however many of its rows cannot be read
-        let mut said_already = false;
-        let compared = classify(&evidence, |head| {
-            let asked = git.is_ancestor(&path, head, archived)?;
-            let answer = if matches!(asked, Answer::CouldNotAsk { .. }) {
-                let store_holds_the_archived_head = match control {
-                    Some(answered) => answered,
-                    None => {
-                        let answered = git.holds_object(&path, archived)? == Answer::Yes;
-                        control = Some(answered);
-                        answered
-                    }
-                };
-                resolve_git_failure(&git, &path, head, store_holds_the_archived_head, asked)?
-            } else {
-                asked
-            };
-            if let Answer::CouldNotAsk { said } = &answer
-                && !std::mem::replace(&mut said_already, true)
-            {
-                ctx.term.warn(&format!(
-                    "git could not compare {} with what other nodes hold: {said}",
-                    repo.rid
-                ));
-            }
-            Ok(answer)
-        });
-        match compared {
-            Ok(compared) => {
-                if compared.someone_is_behind {
-                    ahead_of_someone.insert(repo.rid.clone());
-                }
-                standings.insert(repo.rid.clone(), compared.standing);
-            }
-            // `git` itself could not run, from a vanished binary or exhausted file
-            // descriptors. This repository becomes an unknown, and the report is still owed
-            // for the rest.
-            Err(e) => {
-                ctx.term
-                    .warn(&format!("{} could not be compared: {e}", repo.rid));
-                standings.insert(repo.rid.clone(), Standing::CouldNotAsk);
-            }
-        }
-    }
-}
-
-/// Re-applies seeding and following through `rad`, for a Radicle whose schema has moved on.
-fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
+/// An empty list is `None` too, because replaying it would only clear the home's own policies.
+fn read_policies_json(staging: &Path) -> Result<Option<Policies>> {
     let path = staging.join("policies.json");
     if !path.is_file() {
-        ctx.term
-            .warn("this archive has no policies.json, so there was nothing to replay");
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-    let policies: Policies = serde_json::from_str(&text)?;
+    let listed: Policies = serde_json::from_str(&text)?;
+    Ok((!listed.is_empty()).then_some(listed))
+}
+
+/// Re-applies seeding and following through `rad`, for a Radicle whose schema has moved on or
+/// an archive with no policy database. Returns the ids of the policies that did not come back.
+fn replay_policies(ctx: &Ctx, archived: Option<Policies>) -> Result<Vec<String>> {
+    let Some(policies) = archived else {
+        ctx.term
+            .warn("this archive lists no policies, so there was nothing to replay");
+        return Ok(Vec::new());
+    };
 
     // `run` refused up front without `rad`, so a missing `rad` here vanished mid-restore.
     // Every row is reported missed and not raised, since exit 4 claims nothing was written.
@@ -1599,6 +1547,10 @@ fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
             "{}, so no policy was replayed",
             crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
         ));
+        ctx.term.detail(
+            "install rad, then follow step 2 of the RESTORE.md inside the archive to put your \
+             policies back",
+        );
         return Ok(policies.identifiers());
     }
     ctx.term.step("replaying policies through rad");
@@ -1627,6 +1579,27 @@ fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
         replay(&policy.nid, &mut skipped, &mut failed, || {
             rad.block_peer(&policy.nid)
         })?;
+    }
+
+    // In a home whose node never started, `rad seed` writes the policy and then exits 1,
+    // because it cannot list the repository in the node's routing table (rad 1.10.3). So the
+    // database, and not the exit code, says which policies are missing.
+    let refused = failed.len();
+    if refused > 0 {
+        match crate::db::read_policies(&ctx.home.policies_db()) {
+            Ok(installed) => failed.retain(|id| !came_back(id, &policies, &installed)),
+            Err(e) => ctx
+                .term
+                .warn(&format!("the restored policies could not be read: {e}")),
+        }
+    }
+    let in_place = refused - failed.len();
+    if in_place > 0 {
+        ctx.term.detail(&format!(
+            "rad printed an error for {}, but {} restored",
+            crate::term::count(in_place, "policy", "policies"),
+            if in_place == 1 { "it was" } else { "they were" }
+        ));
     }
 
     if !skipped.is_empty() {
@@ -1660,6 +1633,25 @@ fn replay_policies(ctx: &Ctx, staging: &Path) -> Result<Vec<String>> {
     Ok(skipped)
 }
 
+/// Whether the policy the archive lists for `id` is now in the home's database.
+fn came_back(id: &str, archived: &Policies, installed: &Policies) -> bool {
+    let id = |row: &str| prefixed_rid(row) == prefixed_rid(id);
+    let seeding = |policies: &Policies| {
+        let row = policies.seeding.iter().find(|row| id(&row.rid))?;
+        // `rad block` takes no scope, so a blocked repository comes back with the default one
+        let scope = (row.policy != "block").then(|| row.scope.clone());
+        Some((row.policy.clone(), scope))
+    };
+    let following = |policies: &Policies| {
+        let row = policies.following.iter().find(|row| id(&row.nid))?;
+        Some((row.policy.clone(), row.alias.clone()))
+    };
+    match seeding(archived) {
+        Some(wanted) => seeding(installed) == Some(wanted),
+        None => following(archived).is_some_and(|wanted| following(installed) == Some(wanted)),
+    }
+}
+
 /// Replays one policy row, unless its identifier is one `rad` would read as a flag.
 ///
 /// A skipped row is this tool refusing a hostile archive, and a failed one is `rad` refusing
@@ -1684,67 +1676,52 @@ fn replay(
 ///
 /// Held as a value so tests can check what a restore tells the user about their signed refs.
 struct Verdict<'a> {
-    /// Another node holds signed refs this copy does not. Do not write in these.
-    at_risk: Vec<&'a str>,
-    /// Work no reporting node has, whose only other copy is the archive. Push these.
+    /// Repositories whose history has already split. The other side is kept as a file.
+    split: Vec<&'a str>,
+    /// Repositories holding work no node that answered has
     ahead: Vec<&'a str>,
-    /// Nothing came back to compare against. Named, so a comparison that answered nothing does
-    /// not read as a clean bill.
+    /// Repositories a node that may hold them gave no answer about, or git could not compare
     not_checked: Vec<&'a str>,
-    /// Repositories no node will ever hold. Named, so a home of only private repositories is
-    /// still told why the network went unmentioned.
+    /// Repositories no node in the config holds
     nothing_to_compare: Vec<&'a str>,
-    /// Work no node had when the archive was taken, with no node reporting since. Reported
-    /// without `rad sync --announce`.
-    ahead_of_a_stale_record: Vec<&'a str>,
-    /// Whether every comparison ran, none found a divergence, and at least one repository's record
-    /// was read.
-    nothing_was_reported_otherwise: bool,
+    /// Repositories a copy newer than the archive's was restored for
+    newer: Vec<&'a str>,
+    /// Repositories that agree with what the nodes hold
+    agrees: Vec<&'a str>,
 }
 
 impl<'a> Verdict<'a> {
-    fn of(reconciled: &'a Reconciled) -> Self {
-        let standings = &reconciled.standings;
+    fn of(restored: &'a Restored) -> Self {
         let of_standing = |wanted: Standing| -> Vec<&'a str> {
-            standings
+            restored
+                .standings
                 .iter()
                 .filter(|(_, standing)| **standing == wanted)
                 .map(|(rid, _)| rid.as_str())
                 .collect()
         };
-        let at_risk = of_standing(Standing::PeerHoldsOther);
-        let not_checked = of_standing(Standing::CouldNotAsk);
-        let nothing_to_compare = of_standing(Standing::NothingToCompare);
-        let ahead_of_a_stale_record = of_standing(Standing::ArchiveIsAheadOfAStaleRecord);
-        // Taken from the second answer, because a repository one node is behind on and another
-        // said nothing about reports as the unknown, and its unique work would go unnamed.
-        // Repositories at risk are left out, because `rad sync --announce` publishes the divergence.
-        let ahead = reconciled
-            .ahead_of_someone
-            .iter()
-            .map(String::as_str)
-            .filter(|rid| !at_risk.contains(rid))
-            .collect();
-        // Said only when at least one repository's record was read and nothing went
-        // unchecked, so the line never sits over private repositories or failed comparisons
-        let nothing_was_reported_otherwise = at_risk.is_empty()
-            && not_checked.is_empty()
-            && standings.values().any(|standing| {
-                matches!(
-                    standing,
-                    Standing::NothingSaysOtherwise
-                        | Standing::ArchiveIsAhead
-                        | Standing::ArchiveIsAheadOfAStaleRecord
-                )
-            });
         Self {
-            at_risk,
-            ahead,
-            not_checked,
-            nothing_to_compare,
-            ahead_of_a_stale_record,
-            nothing_was_reported_otherwise,
+            split: of_standing(Standing::Split),
+            ahead: of_standing(Standing::Ahead),
+            not_checked: of_standing(Standing::NotChecked),
+            newer: of_standing(Standing::NewerCopy),
+            agrees: of_standing(Standing::NothingSaysOtherwise),
+            nothing_to_compare: of_standing(Standing::NothingToCompare),
         }
+    }
+
+    /// The repositories another node may hold newer work for, as far as this run can tell.
+    fn unchecked(&self) -> Vec<&'a str> {
+        self.not_checked
+            .iter()
+            .chain(&self.ahead)
+            .copied()
+            .collect()
+    }
+
+    /// Whether the user can start the node as things are. Only this lets a restore exit 0.
+    fn is_ready(&self, dropped: &[String]) -> bool {
+        self.split.is_empty() && self.unchecked().is_empty() && dropped.is_empty()
     }
 }
 
@@ -1752,38 +1729,76 @@ fn report(
     ctx: &Ctx,
     manifest: &Manifest,
     restored: &Restored,
-    reconciled: &Reconciled,
+    plans: &Plans,
     policies_missed: &[String],
+    is_replayable: bool,
 ) -> Result<std::process::ExitCode> {
-    let dropped = &restored.dropped;
-    let restored = &restored.repos;
-    let standings = &reconciled.standings;
-    let Verdict {
-        at_risk,
-        ahead,
-        not_checked,
-        nothing_to_compare,
-        ahead_of_a_stale_record,
-        nothing_was_reported_otherwise,
-    } = Verdict::of(reconciled);
+    let verdict = Verdict::of(restored);
+    let is_ready = verdict.is_ready(&restored.dropped);
+    let unchecked = verdict.unchecked();
+    let signed_on_start = signed_on_start(ctx, manifest, &unchecked);
+    let policies = crate::db::read_policies(&ctx.home.policies_db());
+    let say_unreadable = |e: &Error| {
+        ctx.term
+            .warn(&format!("the policies in this home could not be read: {e}"));
+        ctx.term.detail(&match is_replayable {
+            true => "to set them up through `rad` instead, run this restore again with --force \
+                     --replay-policies"
+                .to_string(),
+            false => format!(
+                "move {} aside, then set your policies again with `rad seed` and `rad follow`",
+                ctx.home.policies_db().display()
+            ),
+        });
+    };
+    let to_download = match &policies {
+        Ok(installed) => downloads_without_own_work(ctx, manifest, installed),
+        Err(_) => Vec::new(),
+    };
+    let Restored {
+        repos,
+        standings,
+        dropped,
+        kept,
+        unkept: _,
+        outdated: _,
+        split,
+    } = restored;
 
     if ctx.global.json {
+        if let Err(e) = &policies {
+            say_unreadable(e);
+        }
         ctx.term.print_json(&serde_json::json!({
             "restored": manifest.identity.did,
             "home": ctx.home.path().display().to_string(),
-            "repositories": restored.len(),
+            "repositories": repos.len(),
             "standings": standings.iter()
                 .map(|(rid, standing)| serde_json::json!({
                     "rid": rid,
                     "standing": standing.as_str(),
                     "standingId": standing.id(),
+                    "noAnswerFrom": plans.fetched.silent_about(rid),
+                    "notAsked": plans.fetched.unasked_about(rid),
                 }))
                 .collect::<Vec<_>>(),
-            "atRisk": at_risk,
-            "ahead": ahead,
-            "notChecked": not_checked,
-            "nothingToCompare": nothing_to_compare,
-            "aheadOfAStaleRecord": ahead_of_a_stale_record,
+            // With the splits whose repository stands as not checked, because the network's side
+            // is not in the home
+            "atRisk": verdict.split.iter().copied()
+                .chain(split.iter().map(String::as_str))
+                .collect::<BTreeSet<_>>(),
+            "ahead": verdict.ahead,
+            "notChecked": verdict.not_checked,
+            "nothingToCompare": verdict.nothing_to_compare,
+            "newerCopyRestored": verdict.newer,
+            "signedOnNodeStart": signed_on_start,
+            "downloadsWithoutOwnWork": to_download,
+            "kept": kept.iter()
+                .map(|(rid, path)| serde_json::json!({
+                    "rid": rid,
+                    "path": path.display().to_string(),
+                }))
+                .collect::<Vec<_>>(),
             "notRestored": dropped,
         }))?;
     } else {
@@ -1796,86 +1811,36 @@ fn report(
         ));
         // Counted from the installed database, because the manifest's summary rides in every
         // tier and `policies.db` only above `identity`. Reported, never propagated, because
-        // the divergence warning, the dropped list and the exit code come after this line.
-        match crate::db::read_policies(&ctx.home.policies_db()) {
+        // the split warning, the dropped list and the exit code come after this line.
+        match &policies {
             Ok(installed) => term.hint(&format!(
                 "{}, {} seeded and {} followed policies",
-                term::count(restored.len(), "repository", "repositories"),
+                term::count(repos.len(), "repository", "repositories"),
                 installed.seeded().count(),
                 installed.followed().count()
             )),
             Err(e) => {
-                term.hint(&term::count(restored.len(), "repository", "repositories"));
-                term.warn(&format!("the restored policies could not be counted: {e}"));
+                term.hint(&term::count(repos.len(), "repository", "repositories"));
+                say_unreadable(e);
             }
         }
-        // Under `--no-sync` the line `run` printed is enough, and a second warning with a
-        // remedy would read as a failure
-        if reconciled.wanted == NetworkCheck::Wanted && !not_checked.is_empty() {
-            term.warn(&format!(
-                "{} of {} could not be compared with the network",
-                not_checked.len(),
-                term::count(restored.len(), "repository", "repositories")
-            ));
-            // Shortlisted, because a node that would not start makes this every repository
-            term.detail(&term::shortlist(&not_checked));
-            // The causes vary, and only a failed fetch is fixed by running it again, so the
-            // remedy asserts none of them
-            term.detail("the warnings above say why");
-            term.detail(
-                "before you write in them, clone each one into a new, empty RAD_HOME to check \
-                 what the network holds",
-            );
-        }
-        if !nothing_to_compare.is_empty() {
-            term.hint(&format!(
-                "{} private and shared with nobody, so there is nothing to compare: {}",
-                term::count(
-                    nothing_to_compare.len(),
-                    "repository is",
-                    "repositories are"
-                ),
-                term::shortlist(&nothing_to_compare)
-            ));
-        }
-        if nothing_was_reported_otherwise {
-            term.detail("no other node reported work of yours that is not in the archive");
-        }
-        if !ahead_of_a_stale_record.is_empty() {
-            // The fact without the instruction. That row may be as stale as the archive, and
-            // `rad sync --announce` on a copy the network has passed publishes the divergence. The
-            // backup's date is printed, because it bounds how stale the row can be.
-            let taken = manifest
-                .created
-                .get(..10)
-                .unwrap_or(manifest.created.as_str());
-            term.warn(&format!(
-                "{} work no other node had on {taken}: {}",
-                term::count(
-                    ahead_of_a_stale_record.len(),
-                    "repository holds",
-                    "repositories hold"
-                ),
-                term::shortlist(&ahead_of_a_stale_record)
+        report_comparison(ctx, manifest, plans, &verdict, restored);
+        if !to_download.is_empty() {
+            let node_id = &manifest.identity.node_id;
+            let (are, them, one_of_them) = match to_download.len() {
+                1 => ("is", "it", "it"),
+                _ => ("are", "them", "one of them"),
+            };
+            term.detail(&format!(
+                "{} you seed {are} not in this home, so your node will download {them}: {}",
+                term::count(to_download.len(), "repository", "repositories"),
+                term::shortlist(&to_download)
             ));
             term.detail(&format!(
-                "{taken} is when the archive was taken. No node has reported since, so the \
-                 network may have moved on"
+                "if you ever wrote in {one_of_them}, run `rad follow {node_id}` before you start \
+                 the node. Without that the download leaves your own work out, and your next push \
+                 there splits your history"
             ));
-            term.detail(
-                "before you announce, clone each one into a new, empty RAD_HOME to see what the \
-                 network holds",
-            );
-        }
-        if !ahead.is_empty() {
-            term.warn(&format!(
-                "{} work the nodes that answered do not have. Announce {} with the command below",
-                term::count(ahead.len(), "repository holds", "repositories hold"),
-                if ahead.len() == 1 { "it" } else { "each one" }
-            ));
-            for rid in &ahead {
-                term.detail(&format!("rad sync {rid} --announce"));
-            }
         }
         if !dropped.is_empty() {
             term.blank();
@@ -1886,47 +1851,391 @@ fn report(
             for rid in dropped {
                 term.detail(rid);
             }
-            term.detail("the archive still has them, and it was not changed");
-        }
-        if !at_risk.is_empty() {
-            term.blank();
-            term.fail("another node holds work of yours missing from these restored repositories:");
-            for rid in &at_risk {
-                term.detail(rid);
-            }
-            term.blank();
-            term.fail("do not commit or push in these repositories yet");
-            term.detail("committing or pushing in them would make your history diverge for good");
             term.detail(
-                "a fetch cannot fix this. It never updates your own work in a repository you \
-                 already have",
+                "the archive was not changed. Fix the error named above, then run this restore \
+                 again with --force",
             );
-            term.detail("to see what the network holds, clone each one into a new, empty RAD_HOME");
         }
         term.blank();
+        if !unchecked.is_empty() {
+            report_what_to_check(ctx, manifest, plans, &verdict, restored, &signed_on_start);
+        }
         // The archive knows only that a node ran when it was taken, so the warning is
-        // conditional. Two nodes on one key make its history diverge, so the stop comes first.
-        match manifest.node.was_running {
-            true => term.warn(
-                "if the machine this archive came from still runs its node, stop it before you \
-                 run `rad node start`",
+        // conditional. Two nodes on one key split its history, so the stop comes first.
+        if manifest.node.was_running {
+            term.warn("if the machine this archive came from still runs its node, stop that node");
+        }
+        match (is_ready && policies.is_ok(), to_download.is_empty()) {
+            (true, true) => term.detail("start the node with `rad node start`"),
+            (true, false) => term.detail(
+                "run the `rad follow` command above if it applies, then start the node with `rad \
+                 node start`",
             ),
-            false => term.detail("start the node with `rad node start`"),
+            (false, _) => {}
         }
     }
 
-    // A repository this run meant to compare and could not fails the check, because a
-    // scheduled restore exiting 0 over it is the last anyone hears. Under `--no-sync` the
-    // same standings are what the user asked for.
-    let unchecked = reconciled.wanted == NetworkCheck::Wanted && !not_checked.is_empty();
-    // A repository or policy the archive included and the home did not get also fails the check
+    // A policy the archive included and the home did not get fails the check too, and so does a
+    // database nothing can read, because no policy in it counts
     Ok(
-        if at_risk.is_empty() && dropped.is_empty() && policies_missed.is_empty() && !unchecked {
+        if is_ready && policies_missed.is_empty() && policies.is_ok() {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::from(EXIT_CHECKS_FAILED)
         },
     )
+}
+
+/// The seeded repositories a node will clone with this identity's own work left out.
+///
+/// Under scope `followed` a node takes the delegates and the peers it follows, and does not count
+/// itself. Once it holds a repository it never adds the user's own refs to it.
+fn downloads_without_own_work<'a>(
+    ctx: &Ctx,
+    manifest: &Manifest,
+    policies: &'a crate::db::Policies,
+) -> Vec<&'a str> {
+    let node_id = &manifest.identity.node_id;
+    if policies
+        .followed()
+        .any(|peer| peer.nid.ends_with(node_id.as_str()))
+    {
+        return Vec::new();
+    }
+    let is_delegate_of = |rid: &str| {
+        manifest
+            .repos
+            .iter()
+            .any(|repo| repo.rid == rid && repo.is_delegate)
+    };
+    policies
+        .seeded()
+        .filter(|policy| policy.scope != "all")
+        .map(|policy| policy.rid.as_str())
+        .filter(|rid| !is_delegate_of(rid) && !ctx.home.repository_path(rid).exists())
+        .collect()
+}
+
+/// The ones among `rids` whose refs the first start of a node signs again.
+fn signed_on_start<'a>(ctx: &Ctx, manifest: &Manifest, rids: &[&'a str]) -> Vec<&'a str> {
+    let git = Git::new();
+    rids.iter()
+        .copied()
+        .filter(|rid| {
+            let path = ctx.home.repository_path(rid);
+            // Refs that cannot be read, as without git, count as signed again
+            let Ok(refs) = git.refs(&path) else {
+                return true;
+            };
+            crate::inventory::sigrefs_by_peer(&refs)
+                .get(&manifest.identity.node_id)
+                .is_some_and(|head| network::is_signed_again_on_start(&git, &path, head))
+        })
+        .collect()
+}
+
+/// Prints how the restored repositories compare with what other nodes hold.
+fn report_comparison(
+    ctx: &Ctx,
+    manifest: &Manifest,
+    plans: &Plans,
+    verdict: &Verdict,
+    restored: &Restored,
+) {
+    let term = &ctx.term;
+    let kept = &restored.kept;
+    let count = |rids: &[&str]| term::count(rids.len(), "repository", "repositories");
+    let list = |rids: &[&str]| {
+        // One per line and never shortened, because the user has to act on each
+        for rid in rids {
+            term.detail(rid);
+        }
+    };
+
+    if !(verdict.agrees.is_empty() && verdict.newer.is_empty()) {
+        term.detail(&format!(
+            "{} compared with every copy the nodes in your config handed over. None has work of \
+             yours that is missing here",
+            term::count(
+                verdict.agrees.len() + verdict.newer.len(),
+                "repository was",
+                "repositories were"
+            )
+        ));
+        let compared: Vec<&str> = [&verdict.agrees[..], &verdict.newer].concat();
+        // The archive's allow list decides who may hear of one, and it may have grown since
+        let has_private = (manifest.repos.iter())
+            .any(|repo| repo.is_private() && compared.contains(&repo.rid.as_str()));
+        term.detail(&format!(
+            "only the nodes in your config were asked{}, so a newer copy on any other node goes \
+             unseen",
+            match has_private {
+                true => ", and about a private repository only those the archive says may have it",
+                false => "",
+            }
+        ));
+        let others: BTreeSet<String> = (compared.iter())
+            .flat_map(|rid| plans.fetched.unasked_about(rid))
+            .collect();
+        if !others.is_empty() {
+            term.detail(&not_asked("your repositories", &others));
+        }
+    }
+    if !verdict.newer.is_empty() {
+        term.step(&format!(
+            "{} came back newer than in the archive, from the network or from this home:",
+            count(&verdict.newer)
+        ));
+        // Dropped by `--quiet` with the line above, because nothing has to be done about them
+        for rid in &verdict.newer {
+            term.hint(rid);
+        }
+    }
+    if !verdict.nothing_to_compare.is_empty() {
+        term.hint(&format!(
+            "no node in your config handed over a copy of {}, so there was nothing to compare: {}",
+            count(&verdict.nothing_to_compare),
+            term::shortlist(&verdict.nothing_to_compare)
+        ));
+    }
+    if !verdict.not_checked.is_empty() {
+        term.warn(&format!(
+            "{} not checked:",
+            term::count(
+                verdict.not_checked.len(),
+                "repository was",
+                "repositories were"
+            )
+        ));
+        for rid in &verdict.not_checked {
+            let (silent, unasked) = (
+                plans.fetched.silent_about(rid),
+                plans.fetched.unasked_about(rid),
+            );
+            let is_dropped = restored.dropped.iter().any(|dropped| dropped == rid);
+            let is_unkept = restored.unkept.contains(*rid);
+            let is_outdated = restored.outdated.contains(*rid);
+            if restored.split.contains(*rid) {
+                term.detail(&format!(
+                    "{rid}: your work has split into two histories, and the network's side could \
+                     not be installed, so do not start the node on this one"
+                ));
+            } else if is_outdated && !is_dropped {
+                term.detail(&format!(
+                    "{rid}: the network's copy could not be installed, so do not start the node on \
+                     this one"
+                ));
+            }
+            if is_dropped {
+                term.detail(&format!(
+                    "{rid}: it could not be restored, and the copy already in this home may be \
+                     older than the archive's or the network's"
+                ));
+            }
+            if is_unkept {
+                term.detail(&format!(
+                    "{rid}: commits that the copy in this home does not have could not be kept aside"
+                ));
+            }
+            if !silent.is_empty() {
+                term.detail(&format!("{rid}: no answer from {}", silent.join(", ")));
+            }
+            if !unasked.is_empty() {
+                term.detail(&format!("{rid}: {}", not_asked("it", &unasked)));
+            }
+            // With a copy at hand, a node that was not asked is not the reason
+            if !is_dropped
+                && !is_unkept
+                && !is_outdated
+                && silent.is_empty()
+                && (unasked.is_empty() || !plans.fetched.copies_of(rid).is_empty())
+            {
+                term.detail(&match plans.fetched.is_withheld(rid) {
+                    true => why_nobody_was_asked(manifest, rid),
+                    false if plans.fetched.is_answered(rid) => {
+                        format!("{rid}: git could not use every copy of it")
+                    }
+                    false => rid.to_string(),
+                });
+            }
+        }
+    }
+    if !verdict.ahead.is_empty() {
+        term.warn(&format!(
+            "{} work of yours that no node that answered has:",
+            term::count(verdict.ahead.len(), "repository holds", "repositories hold")
+        ));
+        for rid in &verdict.ahead {
+            match plans.fetched.unasked_about(rid) {
+                unasked if unasked.is_empty() => term.detail(rid),
+                unasked => term.detail(&format!("{rid}: {}", not_asked("it", &unasked))),
+            }
+        }
+        term.detail(
+            "either you never announced it, or those nodes are behind and another has newer work",
+        );
+    }
+    if !verdict.split.is_empty() {
+        term.blank();
+        term.fail(&format!(
+            "your work has split into two histories in {}:",
+            count(&verdict.split)
+        ));
+        list(&verdict.split);
+        let is_unkept = verdict
+            .split
+            .iter()
+            .any(|rid| restored.unkept.contains(*rid));
+        term.detail(&format!(
+            "the network's copy was restored when there was one, because other nodes refuse the \
+             other side. {}",
+            match is_unkept {
+                true => {
+                    "Not all of what it lacks could be kept aside. Do not delete the archive, fix \
+                     what the warning above names, then run this restore again with --force"
+                }
+                false => "What it lacks is in the files below",
+            }
+        ));
+    }
+    if !kept.is_empty() {
+        term.warn(&format!(
+            "{} commits the restored repository does not have. A later backup leaves {} out:",
+            term::count(kept.len(), "file holds", "files hold"),
+            match kept.len() {
+                1 => "it",
+                _ => "them",
+            }
+        ));
+        for (_, path) in kept {
+            term.detail(&path.display().to_string());
+        }
+        term.detail("to look inside one, see \"Commits kept aside\" in the README");
+    }
+}
+
+/// Prints what the user has to settle before the node starts, for repositories another node may
+/// hold newer work in.
+fn report_what_to_check(
+    ctx: &Ctx,
+    manifest: &Manifest,
+    plans: &Plans,
+    verdict: &Verdict,
+    restored: &Restored,
+    signed: &[&str],
+) {
+    let term = &ctx.term;
+    let unchecked = verdict.unchecked();
+    // One that was not restored, or not from the network's copy, is left out of the advice about
+    // the archive's copy, because a newer one may exist. The error that stopped it says what to do.
+    let compared: Vec<&str> = (unchecked.iter().copied())
+        .filter(|rid| {
+            !restored.dropped.iter().any(|dropped| dropped == rid)
+                && !restored.outdated.contains(*rid)
+        })
+        .collect();
+    // Another run asks the same nodes, so it helps only where one of them gave no answer
+    let (mut settled, unanswered): (Vec<&str>, Vec<&str>) = compared
+        .iter()
+        .partition(|rid| plans.fetched.is_answered(rid) || plans.fetched.is_withheld(rid));
+    // Another run can finish what this one could not
+    settled.retain(|rid| !restored.unkept.contains(*rid));
+    let (these, them) = match unchecked.len() {
+        1 => ("the repository", "it"),
+        _ => ("these repositories", "them"),
+    };
+    term.warn(&format!(
+        "check {these} before you start the node, write in {them} or announce {them}"
+    ));
+    if !signed.is_empty() {
+        term.detail(
+            "starting the node signs your work again in the ones below. If another node has newer \
+             work of yours, that alone splits your history for good:",
+        );
+        for rid in signed {
+            term.detail(&format!("  {rid}"));
+        }
+    }
+    if !compared.is_empty() {
+        let (among, in_them) = match compared.len() == unchecked.len() {
+            true => ("", them),
+            false => (" in the others", "them"),
+        };
+        term.detail(&format!(
+            "nothing is newer{among} if, since {}, you wrote nothing in {in_them} and no other \
+             machine of yours started its node",
+            taken_on(manifest)
+        ));
+    }
+    if let (Some(get_rad), false) = (plans.fetched.get_rad, unanswered.is_empty()) {
+        term.detail(&format!(
+            "if you are not sure, {get_rad} and run this restore again with --force. It never puts \
+             an older copy over a newer one"
+        ));
+    } else if !unanswered.is_empty() {
+        let again = match plans.wanted {
+            NetworkCheck::Wanted => "with --force",
+            NetworkCheck::Declined => "with --force and without --no-sync",
+        };
+        term.detail(&format!(
+            "if you are not sure, connect to the internet and run this restore again {again}. It \
+             never puts an older copy over a newer one"
+        ));
+        term.detail(
+            "if a node still gives no answer, see \"Checking a repository yourself\" in the \
+             README",
+        );
+    }
+    if !settled.is_empty() {
+        term.detail(
+            "where every node that was asked answered or none could be asked, restoring again \
+             changes nothing. See \"Checking a repository yourself\" in the README",
+        );
+    }
+    if unchecked
+        .iter()
+        .any(|rid| !plans.fetched.unasked_about(rid).is_empty())
+    {
+        term.detail("a node that was not asked may have newer work of yours");
+    }
+}
+
+/// The nodes that announce `what` and that the restore did not ask.
+fn not_asked<'a>(what: &str, ids: impl IntoIterator<Item = &'a String>) -> String {
+    format!(
+        "these announce {what} and were not asked, because your config does not name them: {}",
+        term::shortlist(ids)
+    )
+}
+
+/// Why no node was asked about a repository.
+fn why_nobody_was_asked(manifest: &Manifest, rid: &str) -> String {
+    match manifest.repos.iter().find(|repo| repo.rid == rid) {
+        Some(repo) if repo.is_private() => {
+            let own = manifest.identity.did.as_str();
+            let mut others = repo.delegates.iter().chain(&repo.allowed);
+            let may_be_elsewhere = match others.any(|did| did != own) {
+                true => ". A node that was allowed may hold newer work",
+                false => "",
+            };
+            format!(
+                "{rid} is private and none of the nodes in your config was allowed to have it when \
+                 the archive was taken, so it was not compared{may_be_elsewhere}"
+            )
+        }
+        Some(repo) if repo.is_public() => format!("{rid}: your config names no node to ask"),
+        _ => format!(
+            "{rid}: the archive does not say whether it is private, so no node was asked about it"
+        ),
+    }
+}
+
+/// The day the archive was taken, as the manifest spells it.
+fn taken_on(manifest: &Manifest) -> &str {
+    manifest
+        .created
+        .get(..10)
+        .unwrap_or(manifest.created.as_str())
 }
 
 #[cfg(test)]
@@ -1947,30 +2256,6 @@ mod tests {
     }
 
     use super::*;
-
-    /// Every standing id, as the exact string a script matches on. The second copy is on
-    /// purpose, so an edit to `Standing::id` takes two edits to ship. A new variant needs a
-    /// line here too, since nothing notices one left out.
-    #[test]
-    fn standing_ids_are_pinned_because_scripts_match_on_them() {
-        let pinned = [
-            (Standing::NothingSaysOtherwise, "nothing-reported-otherwise"),
-            (Standing::ArchiveIsAhead, "ahead"),
-            (
-                Standing::ArchiveIsAheadOfAStaleRecord,
-                "ahead-of-a-stale-record",
-            ),
-            (Standing::PeerHoldsOther, "at-risk"),
-            (Standing::NothingToCompare, "nothing-to-compare"),
-            (Standing::CouldNotAsk, "not-checked"),
-        ];
-        for (standing, spelled) in pinned {
-            assert_eq!(standing.id(), spelled);
-        }
-        let distinct: std::collections::BTreeSet<_> =
-            pinned.iter().map(|(standing, _)| standing.id()).collect();
-        assert_eq!(distinct.len(), pinned.len(), "two standings share an id");
-    }
 
     #[test]
     fn a_policy_row_naming_a_flag_is_skipped_without_rad_ever_being_asked() {
@@ -2038,500 +2323,6 @@ mod tests {
         let (mut skipped, mut failed) = (Vec::new(), Vec::new());
         replay("rad:zAAA", &mut skipped, &mut failed, || Ok(true)).expect("a good row replays");
         assert!(skipped.is_empty() && failed.is_empty());
-    }
-
-    /// The identity being restored, which is the one whose signed refs a divergence would be under.
-    const OWN_NODE: &str = "z6MkAAA";
-
-    /// Forty hexadecimal characters, so the value passes the oid check and reaches `git`.
-    fn oid(fill: char) -> String {
-        std::iter::repeat_n(fill, 40).collect()
-    }
-
-    /// An `is_ancestor` answer that also records whether it was ever asked for.
-    fn asked(
-        answer: Answer,
-        calls: &std::cell::Cell<usize>,
-    ) -> impl FnMut(&str) -> Result<Answer> + '_ {
-        move |_| {
-            calls.set(calls.get() + 1);
-            Ok(answer.clone())
-        }
-    }
-
-    /// Rows some node wrote while this restore was running.
-    fn announced(heads: &[String]) -> Evidence {
-        Evidence {
-            announced_since_restore: heads.iter().cloned().collect(),
-            came_with_the_archive: BTreeSet::new(),
-        }
-    }
-
-    /// Rows the home already held before this run began.
-    fn carried(heads: &[String]) -> Evidence {
-        Evidence {
-            announced_since_restore: BTreeSet::new(),
-            came_with_the_archive: heads.iter().cloned().collect(),
-        }
-    }
-
-    /// The rows one repository has in the node's record of what other nodes hold.
-    fn rows(heads: &[String]) -> BTreeSet<String> {
-        heads.iter().cloned().collect()
-    }
-
-    /// The network side comes from the node's record, never local storage, because a fetch
-    /// over an existing repository ignores the local peer's own key and would always read back
-    /// the archive's refs as "in step".
-    #[test]
-    fn a_node_holding_signed_refs_this_copy_does_not_have_is_the_fork_hazard() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(&announced(&[oid('b')]), asked(Answer::No, &calls))
-            .expect("the ancestry answer is not an error");
-        assert_eq!(compared.standing, Standing::PeerHoldsOther);
-        assert!(!compared.someone_is_behind);
-        assert_eq!(calls.get(), 1);
-    }
-
-    /// A killed `git`, an unreadable repository and an unresolvable archived oid all arrive as
-    /// `CouldNotAsk`, and none of them is evidence that the identity diverged.
-    #[test]
-    fn a_git_that_could_not_answer_at_all_is_an_unknown_and_not_a_fork() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(
-            &announced(&[oid('b')]),
-            asked(
-                Answer::CouldNotAsk {
-                    said: "fatal: not a git repository".to_string(),
-                },
-                &calls,
-            ),
-        )
-        .expect("the ancestry answer is not an error");
-        assert_eq!(compared.standing, Standing::CouldNotAsk);
-    }
-
-    #[test]
-    fn a_node_still_back_at_an_ancestor_is_read_as_the_archive_being_ahead() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(&announced(&[oid('b')]), asked(Answer::Yes, &calls))
-            .expect("the ancestry answer is not an error");
-        assert_eq!(compared.standing, Standing::ArchiveIsAhead);
-        assert!(compared.someone_is_behind);
-    }
-
-    /// Unsafe next to any node is unsafe. Both orders are asserted, because one order passes
-    /// against "first wins" or "last wins" with the fold doing nothing.
-    #[test]
-    fn the_node_that_most_needs_acting_on_is_the_one_reported() {
-        for order in [[Answer::No, Answer::Yes], [Answer::Yes, Answer::No]] {
-            let mut answers = order.clone().into_iter();
-            let compared = classify(&announced(&[oid('a'), oid('b')]), |_| {
-                Ok(answers.next().expect("one answer per head"))
-            })
-            .expect("the ancestry answer is not an error");
-            assert_eq!(compared.standing, Standing::PeerHoldsOther, "{order:?}");
-        }
-    }
-
-    /// A node behind and a node holding other refs are facts about different nodes. The
-    /// standing carries the divergence, and `someone_is_behind` keeps the work whose only other copy
-    /// is the archive, which fetching later never recovers.
-    #[test]
-    fn work_a_node_is_behind_on_is_still_a_fact_beside_a_node_holding_other_refs() {
-        let mut answers = [Answer::Yes, Answer::No].into_iter();
-        let compared = classify(&announced(&[oid('a'), oid('b')]), |_| {
-            Ok(answers.next().expect("one answer per head"))
-        })
-        .expect("the ancestry answer is not an error");
-
-        assert_eq!(compared.standing, Standing::PeerHoldsOther);
-        assert!(
-            compared.someone_is_behind,
-            "the node that is behind is still a node that is behind"
-        );
-    }
-
-    /// `names_an_oid` accepts either case and git resolves either, so a byte-exact filter
-    /// would report work already there as unpushed.
-    #[test]
-    fn one_commit_spelled_in_two_cases_is_not_two_commits() {
-        let evidence = evidence_against(
-            &oid('a').to_uppercase(),
-            Some(&rows(&[oid('a')])),
-            Before::Held(None),
-        );
-
-        assert_eq!(evidence.rows().count(), 0);
-    }
-
-    /// An agreeing row may be the archive's own, because heartwood rewrites a peer's row only
-    /// when the peer announces a different head. Counting it compares the archive to itself.
-    #[test]
-    fn a_row_that_agrees_with_the_archive_is_not_evidence_about_the_network() {
-        let evidence = evidence_against(&oid('a'), Some(&rows(&[oid('a')])), Before::Held(None));
-
-        assert_eq!(evidence.rows().count(), 0);
-    }
-
-    /// A differing row is evidence however old it is. Filtered by timestamp, a seed holding
-    /// work this archive lacks would read "could not be compared" at exit 0.
-    #[test]
-    fn a_row_that_differs_is_evidence_whenever_the_node_wrote_it() {
-        let evidence = evidence_against(
-            &oid('a'),
-            Some(&rows(&[oid('b'), oid('c')])),
-            Before::Held(None),
-        );
-
-        assert_eq!(
-            evidence.announced_since_restore,
-            BTreeSet::from([oid('b'), oid('c')])
-        );
-    }
-
-    /// A manifest can carry either spelling, and the node writes only the prefixed one, so an
-    /// exact match would compare a bare-rid archive against nothing.
-    #[test]
-    fn a_repository_id_without_its_prefix_still_finds_the_row_the_node_wrote() {
-        let held = BTreeMap::from([("rad:z6MkAAA".to_string(), rows(&[oid('b')]))]);
-
-        let evidence = evidence_against(
-            &oid('a'),
-            held.get(&prefixed_rid("z6MkAAA")),
-            Before::Held(None),
-        );
-
-        assert_eq!(evidence.announced_since_restore, BTreeSet::from([oid('b')]));
-    }
-
-    #[test]
-    fn identical_refs_leave_nothing_to_ask_git_about() {
-        let calls = std::cell::Cell::new(0);
-        let evidence = evidence_against(&oid('a'), Some(&rows(&[oid('a')])), Before::Held(None));
-        let compared = classify(&evidence, asked(Answer::No, &calls)).expect("no head reaches git");
-
-        assert_eq!(compared.standing, Standing::NothingSaysOtherwise);
-        // Two identical oids are one commit, and asking `git` to walk between them spawns a
-        // process per repository to learn nothing
-        assert_eq!(calls.get(), 0, "git was asked about two identical oids");
-    }
-
-    /// `merge-base` takes no `--`, so a row shaped like a flag must never reach it. An
-    /// unreadable database is no evidence of a divergence either.
-    #[test]
-    fn a_recorded_head_that_is_not_an_oid_is_an_unknown_and_never_reaches_git() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(
-            &announced(&["--output=/etc/passwd".to_string()]),
-            asked(Answer::No, &calls),
-        )
-        .expect("the ancestry answer is not an error");
-        assert_eq!(compared.standing, Standing::CouldNotAsk);
-        assert_eq!(calls.get(), 0, "git was handed a value out of a database");
-    }
-
-    /// A node recorded as behind on the backup's day has had every day since to pass this
-    /// copy, and heartwood writes nothing while a peer agrees. `rad sync --announce` beside it
-    /// could publish the divergence.
-    #[test]
-    fn a_node_the_archive_recorded_as_behind_is_never_a_reason_to_push() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(&carried(&[oid('b')]), asked(Answer::Yes, &calls))
-            .expect("the ancestry answer is not an error");
-
-        assert_eq!(compared.standing, Standing::ArchiveIsAheadOfAStaleRecord);
-        assert!(!compared.someone_is_behind);
-    }
-
-    /// A node that once held refs signed under this key that this copy lacks still holds them,
-    /// so the divergence hazard is taken from a row of any age.
-    #[test]
-    fn a_node_the_archive_recorded_holding_other_refs_is_still_the_fork_hazard() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(&carried(&[oid('b')]), asked(Answer::No, &calls))
-            .expect("the ancestry answer is not an error");
-
-        assert_eq!(compared.standing, Standing::PeerHoldsOther);
-    }
-
-    /// The home's copy of the table, read before this restore's node can write, decides the
-    /// split. No clock is consulted, because heartwood replays old gossip under old stamps.
-    #[test]
-    fn a_row_the_archive_brought_is_told_from_one_that_arrived_during_the_restore() {
-        let now = rows(&[oid('b'), oid('c')]);
-        let already_there = rows(&[oid('b')]);
-
-        let evidence = evidence_against(&oid('a'), Some(&now), Before::Held(Some(&already_there)));
-
-        assert_eq!(evidence.announced_since_restore, BTreeSet::from([oid('c')]));
-        assert_eq!(evidence.came_with_the_archive, BTreeSet::from([oid('b')]));
-    }
-
-    /// With no baseline, no row can be shown to have arrived during this run, so every row
-    /// takes the reading that claims less and "push this first" stays withheld.
-    #[test]
-    fn an_unreadable_baseline_leaves_every_row_one_that_was_already_there() {
-        let evidence = evidence_against(&oid('a'), Some(&rows(&[oid('b')])), Before::Unknown);
-
-        assert!(evidence.announced_since_restore.is_empty());
-        assert_eq!(evidence.came_with_the_archive, BTreeSet::from([oid('b')]));
-    }
-
-    /// A truncated pack makes `cat-file -e` answer "absent" for every object in it. The
-    /// archived head is the control, so a damaged store is never read as a peer holding refs
-    /// this copy lacks.
-    #[test]
-    fn a_store_that_cannot_produce_our_own_head_either_is_a_broken_store_and_not_a_fork() {
-        let git = Git::new();
-        assert!(git.is_available(), "this test drives the real git");
-        let scratch = crate::key::tests::TestScratch::create("restore-truncated-pack");
-        let (git_dir, peer, archived) = crate::git::tests::two_commits(&scratch);
-        crate::git::tests::truncate_the_pack(&git_dir);
-
-        let asked = git
-            .is_ancestor(&git_dir, &peer, &archived)
-            .expect("git ran");
-        assert!(matches!(asked, Answer::CouldNotAsk { .. }), "{asked:?}");
-        // The premise is a repository that opens while every object in it, the archived head
-        // included, stops answering
-        assert_eq!(
-            git.holds_object(&git_dir, &peer).expect("git ran"),
-            Answer::No
-        );
-        let control = git.holds_object(&git_dir, &archived).expect("git ran");
-        assert_eq!(control, Answer::No, "the control object is unreadable too");
-
-        let resolved =
-            resolve_git_failure(&git, &git_dir, &peer, false, asked).expect("the probe runs");
-
-        assert!(
-            matches!(resolved, Answer::CouldNotAsk { .. }),
-            "{resolved:?}"
-        );
-    }
-
-    /// The pairs whose order decides a repository's one reported standing, spelled out because
-    /// reordering `severity`'s arms is a one-character edit no other test notices.
-    #[test]
-    fn the_standing_that_most_needs_acting_on_wins_every_pair() {
-        use Standing::*;
-
-        for (worse, better) in [
-            (PeerHoldsOther, CouldNotAsk),
-            (PeerHoldsOther, ArchiveIsAhead),
-            (PeerHoldsOther, ArchiveIsAheadOfAStaleRecord),
-            (PeerHoldsOther, NothingSaysOtherwise),
-            (CouldNotAsk, ArchiveIsAhead),
-            (CouldNotAsk, ArchiveIsAheadOfAStaleRecord),
-            (CouldNotAsk, NothingSaysOtherwise),
-            (ArchiveIsAhead, ArchiveIsAheadOfAStaleRecord),
-            (ArchiveIsAhead, NothingSaysOtherwise),
-            (ArchiveIsAheadOfAStaleRecord, NothingSaysOtherwise),
-            (NothingSaysOtherwise, NothingToCompare),
-        ] {
-            assert_eq!(worse.worse_of(better), worse, "{worse:?} vs {better:?}");
-            assert_eq!(better.worse_of(worse), worse, "{better:?} vs {worse:?}");
-        }
-    }
-
-    /// A record that was read and holds nothing against this copy earns
-    /// `NothingSaysOtherwise`. Heartwood writes no row for a peer that agrees, so a
-    /// `CouldNotAsk` here would send every healthy restore to rerun a pointless fetch.
-    #[test]
-    fn a_record_holding_nothing_against_this_copy_is_not_an_unknown() {
-        let calls = std::cell::Cell::new(0);
-        let compared = classify(&Evidence::default(), asked(Answer::No, &calls))
-            .expect("the ancestry answer is not an error");
-        assert_eq!(compared.standing, Standing::NothingSaysOtherwise);
-        assert_eq!(calls.get(), 0);
-    }
-
-    /// A `git` failure over an object this copy holds is a fact about this machine.
-    #[test]
-    fn a_git_failure_over_an_object_this_copy_holds_says_nothing_about_a_peer() {
-        let git = Git::new();
-        assert!(git.is_available(), "this test drives the real git");
-        let scratch = crate::key::tests::TestScratch::create("restore-git-failure-held");
-        let (git_dir, _, head) = crate::git::tests::two_commits(&scratch);
-        // An object that is here and is not a commit, which `merge-base` refuses with the
-        // same exit 128 it gives for an object that is not here at all
-        let tree = crate::git::tests::rev_parse(&git_dir, "HEAD^{tree}");
-
-        let asked = git.is_ancestor(&git_dir, &tree, &head).expect("git ran");
-        assert!(matches!(asked, Answer::CouldNotAsk { .. }), "{asked:?}");
-
-        let resolved =
-            resolve_git_failure(&git, &git_dir, &tree, true, asked).expect("the probe runs");
-
-        assert!(
-            matches!(resolved, Answer::CouldNotAsk { .. }),
-            "{resolved:?}"
-        );
-    }
-
-    /// A pull never brings back the local peer's own namespace, so a sigrefs commit a node
-    /// announced and this disk lacks is work signed under this key that is missing here.
-    #[test]
-    fn a_head_this_copy_does_not_hold_at_all_is_a_peer_holding_refs_that_are_missing_here() {
-        let git = Git::new();
-        assert!(git.is_available(), "this test drives the real git");
-        let scratch = crate::key::tests::TestScratch::create("restore-git-failure-absent");
-        let (git_dir, _, head) = crate::git::tests::two_commits(&scratch);
-        let nowhere = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-
-        let asked = git.is_ancestor(&git_dir, nowhere, &head).expect("git ran");
-        let resolved =
-            resolve_git_failure(&git, &git_dir, nowhere, true, asked).expect("the probe runs");
-
-        assert_eq!(resolved, Answer::No);
-    }
-
-    /// The probe reads only failures. Over an answer `git` gave, it would turn "that node is
-    /// behind us" into the divergence verdict, since the head below is not on this disk.
-    #[test]
-    fn an_answer_git_gave_is_never_second_guessed() {
-        let git = Git::new();
-        assert!(git.is_available(), "this test drives the real git");
-        let scratch = crate::key::tests::TestScratch::create("restore-answer-stands");
-        let (git_dir, _, _) = crate::git::tests::two_commits(&scratch);
-        let nowhere = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-
-        for answer in [Answer::Yes, Answer::No] {
-            let left = resolve_git_failure(&git, &git_dir, nowhere, true, answer.clone())
-                .expect("the probe runs");
-            assert_eq!(left, answer);
-        }
-    }
-
-    /// A repository record with only the fields the comparison reads set to anything.
-    fn repo(rid: &str, visibility: &str, sigrefs: &[(&str, &str)]) -> RepoRecord {
-        RepoRecord {
-            rid: rid.to_string(),
-            name: None,
-            visibility: Some(visibility.to_string()),
-            allowed: Vec::new(),
-            is_delegate: true,
-            delegates: vec![OWN_NODE.to_string()],
-            scope: None,
-            policy: None,
-            head: None,
-            refs: 1,
-            sigrefs: sigrefs
-                .iter()
-                .map(|(node, head)| ((*node).to_string(), (*head).to_string()))
-                .collect(),
-            other_seeds: None,
-            bundle: None,
-        }
-    }
-
-    /// A run that gave up before asking still says which repositories no node could hold, so a
-    /// home of private repositories is not told every comparison failed.
-    #[test]
-    fn a_repository_nobody_could_hold_is_not_reported_as_a_comparison_that_failed() {
-        let restored = [
-            repo("rad:zPriv", "private", &[(OWN_NODE, &oid('a'))]),
-            repo("rad:zPub", "public", &[(OWN_NODE, &oid('a'))]),
-        ];
-
-        let given_up = nothing_compared(&restored, NetworkCheck::Wanted);
-
-        assert_eq!(
-            given_up.standings.get("rad:zPriv"),
-            Some(&Standing::NothingToCompare)
-        );
-        assert_eq!(
-            given_up.standings.get("rad:zPub"),
-            Some(&Standing::CouldNotAsk)
-        );
-        assert!(given_up.ahead_of_someone.is_empty());
-    }
-
-    /// A repository first written after the backup has no signed refs of this identity in the
-    /// archive and may have them on a seed, so any row for it is the divergence hazard.
-    #[test]
-    fn a_node_holding_refs_for_a_repository_the_archive_signed_nothing_in_is_the_fork_hazard() {
-        let recorded = BTreeSet::from([oid('b')]);
-
-        assert_eq!(
-            without_a_head_of_ours(Some(&recorded)),
-            Standing::PeerHoldsOther
-        );
-        assert_eq!(without_a_head_of_ours(None), Standing::NothingSaysOtherwise);
-        assert_eq!(
-            without_a_head_of_ours(Some(&BTreeSet::new())),
-            Standing::NothingSaysOtherwise
-        );
-    }
-
-    /// Such a repository reaches the fetch, and reads as an unknown when the run gives up
-    /// before asking. Asserted against `no_node_can_hold`, which decides the skip.
-    #[test]
-    fn a_repository_the_archive_signed_nothing_in_is_still_asked_about() {
-        let theirs = repo("rad:zTheirs", "public", &[("z6MkOther", &oid('a'))]);
-        assert!(!no_node_can_hold(&theirs), "written off before the fetch");
-
-        let given_up = nothing_compared(&[theirs], NetworkCheck::Wanted);
-
-        assert_eq!(
-            given_up.standings.get("rad:zTheirs"),
-            Some(&Standing::CouldNotAsk)
-        );
-    }
-
-    /// A table this build cannot read comes back empty, and an empty record would reassure
-    /// the user about every repository.
-    #[test]
-    fn a_sync_table_this_build_cannot_read_is_not_a_network_holding_nothing() {
-        let scratch = crate::key::tests::TestScratch::create("restore-sync-schema");
-        let node_db = scratch.path_of("node.db");
-        rusqlite::Connection::open(&node_db)
-            .expect("scratch database opens")
-            .execute_batch("create table \"repo-sync-status-v2\" (repo text, node text, head text)")
-            .expect("fixture schema applies");
-        let term = term::Term::new(true, term::Verbosity::Quiet, true);
-
-        let _reading_drift = crate::db::while_reading_drift();
-        let _ = crate::db::drain_schema_drift();
-        assert!(read_what_others_hold(&term, &node_db, OWN_NODE).is_none());
-
-        // The same read on the schema this build follows, so the case above proves the drift
-        // and not the fixture
-        let readable = scratch.path_of("readable.db");
-        rusqlite::Connection::open(&readable)
-            .expect("scratch database opens")
-            .execute_batch(
-                "create table \"repo-sync-status\" (repo text, node text, head text, timestamp integer);
-                 insert into \"repo-sync-status\" values ('rad:zAAA', 'z6MkOther', 'abc', 1);",
-            )
-            .expect("fixture schema applies");
-        let _ = crate::db::drain_schema_drift();
-        let held = read_what_others_hold(&term, &readable, OWN_NODE).expect("the table is read");
-        assert_eq!(
-            held.get("rad:zAAA"),
-            Some(&BTreeSet::from(["abc".to_string()]))
-        );
-    }
-
-    /// A table whose repository ids this build cannot match misses every lookup, and a miss
-    /// would report the whole home clear.
-    #[test]
-    fn a_record_this_build_cannot_match_a_repository_in_is_not_a_network_holding_nothing() {
-        let scratch = crate::key::tests::TestScratch::create("restore-sync-spelling");
-        let node_db = scratch.path_of("node.db");
-        rusqlite::Connection::open(&node_db)
-            .expect("scratch database opens")
-            .execute_batch(
-                "create table \"repo-sync-status\" (repo text, node text, head text, timestamp integer);
-                 insert into \"repo-sync-status\" values ('zAAA', 'z6MkOther', 'abc', 1);",
-            )
-            .expect("fixture schema applies");
-        let term = term::Term::new(true, term::Verbosity::Quiet, true);
-
-        let _reading_drift = crate::db::while_reading_drift();
-        let _ = crate::db::drain_schema_drift();
-        assert!(read_what_others_hold(&term, &node_db, OWN_NODE).is_none());
     }
 
     /// What `git config --list -z` prints for these settings, which is what the reader reads.
@@ -2624,96 +2415,6 @@ mod tests {
             "the older note comes first: {both}"
         );
         assert_eq!(appended("", first), first);
-    }
-
-    fn reconciled(standings: &[(&str, Standing)], ahead_of_someone: &[&str]) -> Reconciled {
-        Reconciled {
-            standings: standings
-                .iter()
-                .map(|(rid, standing)| ((*rid).to_string(), *standing))
-                .collect(),
-            ahead_of_someone: ahead_of_someone
-                .iter()
-                .map(|rid| (*rid).to_string())
-                .collect(),
-            wanted: NetworkCheck::Wanted,
-        }
-    }
-
-    /// The two lists give opposite instructions. A repository at risk handed `rad sync
-    /// --announce` would publish the divergence before the reader reached the warning.
-    #[test]
-    fn a_repository_at_risk_is_never_also_one_to_push_first() {
-        let found = reconciled(&[("rad:zAAA", Standing::PeerHoldsOther)], &["rad:zAAA"]);
-        let verdict = Verdict::of(&found);
-
-        assert_eq!(verdict.at_risk, vec!["rad:zAAA"]);
-        assert!(verdict.ahead.is_empty(), "{:?}", verdict.ahead);
-    }
-
-    /// A repository one node is behind on stays in the push-first list when another node's
-    /// answer is unknown.
-    #[test]
-    fn work_no_node_reported_holding_is_still_pushed_first_when_the_standing_is_unknown() {
-        let found = reconciled(&[("rad:zAAA", Standing::CouldNotAsk)], &["rad:zAAA"]);
-        let verdict = Verdict::of(&found);
-
-        assert_eq!(verdict.ahead, vec!["rad:zAAA"]);
-    }
-
-    /// The sentence covers the whole home, so one compared repository must not carry it over
-    /// twenty that were not.
-    #[test]
-    fn nothing_reported_otherwise_is_said_only_once_everything_was_compared() {
-        let some_unknown = reconciled(
-            &[
-                ("rad:zAAA", Standing::NothingSaysOtherwise),
-                ("rad:zBBB", Standing::CouldNotAsk),
-            ],
-            &[],
-        );
-        assert!(!Verdict::of(&some_unknown).nothing_was_reported_otherwise);
-
-        let every_one_compared = reconciled(&[("rad:zAAA", Standing::NothingSaysOtherwise)], &[]);
-        assert!(Verdict::of(&every_one_compared).nothing_was_reported_otherwise);
-    }
-
-    /// A home of only private repositories names them, so the report still mentions the
-    /// network and says why nothing was compared.
-    #[test]
-    fn repositories_no_node_can_ever_hold_are_named_rather_than_passed_over() {
-        let found = reconciled(
-            &[
-                ("rad:zAAA", Standing::NothingToCompare),
-                ("rad:zBBB", Standing::NothingToCompare),
-            ],
-            &[],
-        );
-
-        assert_eq!(
-            Verdict::of(&found).nothing_to_compare,
-            vec!["rad:zAAA", "rad:zBBB"]
-        );
-    }
-
-    /// No node can hold these and none was asked, so the line must not imply a network check.
-    #[test]
-    fn nothing_reported_otherwise_is_not_said_when_nothing_was_ever_compared() {
-        let found = reconciled(&[("rad:zAAA", Standing::NothingToCompare)], &[]);
-
-        assert!(!Verdict::of(&found).nothing_was_reported_otherwise);
-    }
-
-    #[test]
-    fn a_standing_says_what_it_means_in_words_a_person_can_act_on() {
-        assert_eq!(
-            Standing::NothingSaysOtherwise.as_str(),
-            "no other node reported work of yours missing from the restored repository"
-        );
-        assert_eq!(
-            Standing::PeerHoldsOther.as_str(),
-            "another node holds work of yours missing from the restored repository"
-        );
     }
 
     #[test]

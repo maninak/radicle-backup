@@ -81,6 +81,29 @@ for reader in assets/restore.sh assets/RESTORE.md; do
 	fi
 done
 
+# The faults in old history that an unbundle only warns about, spelled by the same three. One
+# reader short of an id refuses a repository the others restore.
+pins=$((pins + 1))
+relaxed=$(awk '/HARMLESS_IN_OLD_HISTORY: &\[&str\] = &\[/ { inside = 1; next }
+	inside && /\];/ { exit }
+	inside { print }' src/git.rs | grep -oE '[A-Za-z]+' | sort | tr '\n' ' ')
+if [ -z "$relaxed" ]; then
+	echo "src/git.rs no longer spells HARMLESS_IN_OLD_HISTORY the way this check reads it" |
+		complain
+	exit 1
+fi
+for reader in assets/restore.sh assets/RESTORE.md; do
+	spelled=$(awk '/for id in / { inside = 1; sub(/.*for id in /, "") }
+		inside { print }
+		inside && /; do/ { exit }' "$reader" |
+		sed 's/; do$//' | grep -oE '[A-Za-z]+' | sort | tr '\n' ' ')
+	if [ "$spelled" != "$relaxed" ]; then
+		echo "$reader only warns about [$spelled] in an archived repository and src/git.rs" \
+			"about [$relaxed]. All three read the same archive." | complain
+		wrong=1
+	fi
+done
+
 # How many checks `doctor` runs, which two places state and neither derives
 pins=$((pins + 1))
 defined=$(found '^fn check_[a-z_]+' src/cmd/doctor.rs | grep -c '' || [ $? -eq 1 ])
@@ -179,8 +202,8 @@ for pair in "run settle_directories_that_point_elsewhere" \
 done
 
 # A pin that stopped running reports nothing, so the count of pins run is checked too
-if [ "$pins" -ne 8 ]; then
-	echo "$pins pins ran, not the 8 this check has. One was lost rather than deleted." | complain
+if [ "$pins" -ne 9 ]; then
+	echo "$pins pins ran, not the 9 this check has. One was lost rather than deleted." | complain
 	wrong=1
 fi
 exit "$wrong"

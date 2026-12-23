@@ -2,6 +2,51 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
+## [Unreleased]
+
+### Changed
+
+- `restore` now gets your work from the network before it writes to your home, and installs the network's copy of a repository when that one is newer ([details](./README.md#diverged-history-and-what-this-does-about-it)). It used to install the archive's copy and warn afterwards, and starting the node on that copy could split your history for good.
+- `restore` now exits `0` only when every node it had to ask gave an answer about every repository. Otherwise it exits `3`, names the repository and the node, and does not tell you to start the node. It used to say that no other node reported work missing from the archive, even with no node reachable.
+- `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. It lists the other nodes that announce your repositories, and exits `3` when yours handed over only older copies, or none while another node announces the repository.
+- `restore` now says what to check before you start the node when a repository is unchecked ([details](./README.md#checking-a-repository-yourself)). It used to end by telling you to start the node.
+- `restore` asks about a private repository only the nodes that are its delegates or on its allow list, and exits `3` when your config names none.
+- `restore --no-sync` now exits `3`, because it checks nothing. It used to exit `0`.
+- `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
+- `restore` now lists the repositories you seed that are not in the restored home, and says how to get your own work back in them.
+- `restore` now asks for the passphrase of the Radicle key in the archive, because the comparison needs the key. After three wrong tries it stops before it installs anything. It also stops, with exit code `4`, when `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, such as under cron.
+- `restore` compares with the network only with `rad` 1.8.0 or newer. With an older one it installs the archive's copies, lists every repository for you to check and exits `3`.
+- `restore` can now wait up to two minutes for a node that still counts your last connection.
+- `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept` and, for each repository, `noAnswerFrom` and `notAsked`.
+- `verify --deep` now restores every archived repository into a temporary folder. It used to pass an archive with a repository that git refuses to restore.
+- `restore.sh` and the steps in `RESTORE.md` now refuse a home that has repositories, a node database or a config. They used to look only for a key, and took newer work back to the day of the archive.
+
+### Removed
+
+- `restore --json` no longer has `aheadOfAStaleRecord`. Such a repository is now in `ahead`.
+
+### Fixed
+
+- `restore` no longer leaves out a repository over a malformed date, author line or file mode in old history. Git 2.46 and 2.47 still refuse one.
+- `restore.sh` now restores the other repositories when git refuses one, names that one and exits `3`. It used to stop there.
+- `RESTORE.md` and `restore.sh` now show how to check for newer work with a clone. They used to give a `rad sync` command that never fetches your own work.
+- A command that is killed now deletes its working folder, and a killed `restore` stops the node it started. They used to leave a copy of your key or of private repositories on disk.
+- The working files of `restore`, `move` and `verify --deep` now stay on the disk that holds your key when `~/.radicle` is a link or a mount point. They could be written to another disk.
+- A backup now skips a folder in `storage` that is not a repository, such as `z<rid>-old`, and names it. It used to stop.
+- `backup` and `doctor` now count a private repository as held elsewhere only when another node was seen holding it. They used to count a peer you allowed that never fetched it.
+- `restore` no longer warns that another node has work missing from your copy when that node only has what the restore itself just signed.
+- `restore` now rebuilds the lists of issues and patches with the passphrase you typed, and says to run `rad auth` when it has none. It used to print a retry command that failed the same way.
+- `restore` now stops when the home filled up while it ran, for example from a second restore. It used to write over it.
+- `restore` now compares with the network when your key has no passphrase and `RAD_PASSPHRASE` is set. The node it starts for that used to die, so nothing was compared.
+- `restore` without git now says to run it again with `--force`. The command it used to give was refused.
+- An empty `RAD_PASSPHRASE` now counts as not set, as it does for `rad`. `paper --words` and `restore --words` used to refuse it.
+- `restore` now names every repository it could not compare. It used to name five and count the rest.
+- `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
+- Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`. They used to reach the terminal, which obeys them.
+- `restore` now brings back policies from an archive that has them only in `policies.json`, such as one from Grove. It used to leave them out without a word.
+- `restore --replay-policies` into a new home no longer reports policies as refused when they were restored.
+- `restore --force --replay-policies` no longer deletes the policies a home already has when the archive has none to replay.
+
 ## [0.6.1] - 2026-12-16
 
 ### Changed

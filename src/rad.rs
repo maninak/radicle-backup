@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use zeroize::Zeroizing;
+
 use crate::error::Result;
 use crate::exec::Tool;
 use crate::git::parse_version;
@@ -43,22 +45,17 @@ impl Listing {
     }
 }
 
-/// How long rad waits on each seed, both to connect and to fetch. rad's own default of 9
-/// seconds times out reading the control socket on a repository the size of a ports tree.
-const FETCH_TIMEOUT_SECS: u64 = 60;
+/// The first rad that takes the newest of the user's signed refs from another node.
+///
+/// Any node can put old signed refs of the user on top of the newest commit. rad 1.6 accepts
+/// them, 1.7 finds the repeat and can still settle on the older commit, and 1.8.0, its release
+/// candidates included, takes the newest one that is no repeat.
+const NOTICES_A_REPLAY_SINCE: (u32, u32) = (1, 8);
 
-/// heartwood 1.7.0 reads `--timeout` as a duration (`60s`). Earlier rads read bare seconds
-/// and refuse a unit, and later ones refuse a bare number. The 1.7.0 release candidates still
-/// read bare seconds and get the wrong spelling.
-const TIMEOUT_TAKES_A_UNIT_SINCE: (u32, u32) = (1, 7);
-
-/// The `--timeout` value the rad that printed `said` reads as one minute, or `None` when
-/// its version cannot be read.
-pub fn fetch_timeout(said: &str) -> Option<String> {
-    Some(match parse_version(said)? >= TIMEOUT_TAKES_A_UNIT_SINCE {
-        true => format!("{FETCH_TIMEOUT_SECS}s"),
-        false => FETCH_TIMEOUT_SECS.to_string(),
-    })
+/// Whether the rad that printed `said` can be trusted to have fetched the user's newest signed
+/// refs. `None` when its version cannot be read.
+pub fn notices_a_replay(said: &str) -> Option<bool> {
+    Some(parse_version(said)? >= NOTICES_A_REPLAY_SINCE)
 }
 
 pub struct Rad {
@@ -69,6 +66,13 @@ impl Rad {
     pub fn new(home: &Path) -> Self {
         Self {
             tool: Tool::rad(home),
+        }
+    }
+
+    /// `rad` with the passphrase the user typed for the key in `home`, if there is one.
+    pub fn unlocked(home: &Path, passphrase: Option<Zeroizing<String>>) -> Self {
+        Self {
+            tool: Tool::rad(home).with_key_passphrase(passphrase),
         }
     }
 
@@ -86,8 +90,18 @@ impl Rad {
         self.tool.passthrough(&["node", "stop"])
     }
 
+    /// Asks the node to stop without a word to the user. Returns what `rad` said when it failed.
+    pub fn stop_node_quietly(&self) -> Result<Option<String>> {
+        self.tool.refused(&["node", "stop"])
+    }
+
     pub fn start_node(&self) -> Result<bool> {
         self.tool.passthrough(&["node", "start"])
+    }
+
+    /// Starts the node without a word to the user. Returns what `rad` said when it failed.
+    pub fn start_node_quietly(&self) -> Result<Option<String>> {
+        self.tool.for_node_start().refused(&["node", "start"])
     }
 
     /// What a repository's identity document says about it.
@@ -118,16 +132,63 @@ impl Rad {
         }
     }
 
-    /// Fetches a repository from the network, so a restored copy can be compared with what
-    /// other nodes hold. `timeout` is a value from [`fetch_timeout`], and `None` leaves rad's
-    /// own default.
-    pub fn fetch(&self, rid: &str, timeout: Option<&str>) -> Result<bool> {
-        match timeout {
-            Some(timeout) => self
-                .tool
-                .passthrough(&["sync", rid, "--fetch", "--timeout", timeout]),
-            None => self.tool.passthrough(&["sync", rid, "--fetch"]),
-        }
+    /// Asks the running node to connect to `address`, a node id with its address.
+    ///
+    /// Returns what `rad` said when it failed. A node that refused the connection reads as a
+    /// success, so [`Self::node_status`] has the answer.
+    pub fn connect(&self, address: &str, timeout: &str) -> Result<Option<String>> {
+        self.tool
+            .refused(&["node", "connect", address, "--timeout", timeout])
+    }
+
+    /// What the running node prints about itself and the nodes it is connected to.
+    pub fn node_status(&self) -> Result<String> {
+        self.tool.output(&["node", "status"])
+    }
+
+    /// Fetches a repository from the node named. Returns what `rad` printed,
+    /// because it exits 0 with nothing fetched.
+    pub fn fetch(&self, rid: &str, node_id: &str, timeout: &str) -> Result<crate::exec::Spoken> {
+        self.tool.spoken(&[
+            "sync",
+            rid,
+            "--fetch",
+            "--seed",
+            node_id,
+            "--timeout",
+            timeout,
+        ])
+    }
+
+    /// The node ids the running node has heard announce a repository.
+    pub fn holders(&self, rid: &str) -> Result<std::collections::BTreeSet<String>> {
+        let printed = self
+            .tool
+            .output(&["node", "routing", "--rid", rid, "--json"])?;
+        // A row that cannot be read fails the call, because the caller takes a missing node for
+        // one that holds nothing
+        printed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let row: serde_json::Value = serde_json::from_str(line)?;
+                match row.get("nid").and_then(serde_json::Value::as_str) {
+                    Some(node_id) => Ok(node_id.to_string()),
+                    None => Err(crate::error::Error::refused(
+                        format!("`rad node routing` printed a row with no node: {line}"),
+                        "update rad",
+                    )),
+                }
+            })
+            .collect()
+    }
+
+    /// Seeds a repository so that a clone holds every peer's work. Under scope `followed` a
+    /// clone leaves out this identity's own work unless it is a delegate. Returns what `rad`
+    /// said when it failed.
+    pub fn seed_whole(&self, rid: &str) -> Result<Option<String>> {
+        self.tool
+            .refused(&["seed", rid, "--scope", "all", "--no-fetch"])
     }
 
     /// Re-applies one seeding policy, for restoring into a Radicle whose schema has moved on.
@@ -326,16 +387,15 @@ mod tests {
     }
 
     #[test]
-    fn the_fetch_timeout_is_spelled_the_way_the_installed_rad_reads_it() {
-        assert_eq!(
-            fetch_timeout("rad 1.6.1 (8a2c3c9e4)").as_deref(),
-            Some("60")
-        );
-        assert_eq!(
-            fetch_timeout("rad 1.7.0 (4f3c1b2a0)").as_deref(),
-            Some("60s")
-        );
-        assert_eq!(fetch_timeout("rad 1.0.0-stub").as_deref(), Some("60"));
-        assert_eq!(fetch_timeout("rad pre-release"), None);
+    fn a_rad_that_a_replay_fools_is_told_from_one_that_notices() {
+        for (said, expected) in [
+            ("rad 1.6.1 (8a2c3c9e4)", Some(false)),
+            ("rad 1.7.1 (8a2c3c9e4)", Some(false)),
+            ("rad 1.8.0 (8a2c3c9e4)", Some(true)),
+            ("rad 1.10.3 (7e1cb406b)", Some(true)),
+            ("rad pre-release", None),
+        ] {
+            assert_eq!(notices_a_replay(said), expected, "{said}");
+        }
     }
 }

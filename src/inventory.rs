@@ -109,11 +109,11 @@ pub fn collect_with_sight(
     routing: &BTreeMap<String, u64>,
 ) -> Result<(Inventory, PrivateSight)> {
     let mut warnings = Vec::new();
-    let (stored, not_utf8_names) = home.read_inventory()?;
-    for name in &not_utf8_names {
+    let (stored, skipped) = home.read_inventory()?;
+    for name in &skipped {
         warnings.push(format!(
-            "storage/{name} was skipped. Its name is not valid UTF-8, so it cannot be a \
-             repository."
+            "storage/{name} was skipped and is not in the backup, because its name is not a \
+             repository id"
         ));
     }
 
@@ -447,7 +447,7 @@ struct Trouble {
 }
 
 /// The signed refs each peer published, read from the ref list already in hand.
-fn sigrefs_by_peer(refs: &[git::Ref]) -> BTreeMap<String, String> {
+pub fn sigrefs_by_peer(refs: &[git::Ref]) -> BTreeMap<String, String> {
     const PREFIX: &str = "refs/namespaces/";
     const SUFFIX: &str = "/refs/rad/sigrefs";
 

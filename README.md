@@ -116,7 +116,7 @@ rad backup diff                         # has anything changed since the last ar
 rad backup ls                           # which archives exist, newest first
 rad backup show                         # what is inside the newest one, without unpacking it
 rad backup verify                       # do its bytes still match what it says they are
-rad backup verify --deep <archive>      # ...and does it actually restore the identity it claims
+rad backup verify --deep <archive>      # ...and does it restore, repositories included
 rad backup restore <archive>            # put it back
 rad backup move <output-path>           # move this identity to another machine, safely
 rad backup move-code                    # the code of the last `move --code` again
@@ -237,58 +237,102 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 · unpacking ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ✓ the archive holds alice (did:key:z6Mk<nid>)
+· asking the network for 2 repositories. This can take a while
+  connecting can take up to two minutes. Nothing is installed yet, so if you stop this restore, run it again from the start
 ✓ installed the identity into ~/.radicle
 · restoring 2 repositories
 · rebuilding the lists of issues and patches of 2 repositories
-· starting the node to compare the restored repositories with the network
-· comparing 2 repositories with the network
-· waiting 20 seconds for other nodes to report what they hold
-· stopping the node again
 
 ✓ restored alice into ~/.radicle
   2 repositories, 16 seeded and 3 followed policies
-  no other node reported work of yours that is not in the archive
+  2 repositories were compared with every copy the nodes in your config handed over. None has work of yours that is missing here
+  only the nodes in your config were asked, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen
 
-! if the machine this archive came from still runs its node, stop it before you run `rad node start`
+! if the machine this archive came from still runs its node, stop that node
+  start the node with `rad node start`
 ```
 
 Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
 
-A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites existing data and names what it replaces. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled. The comparison at the end needs a node, so `restore` starts one if needed and stops it again.
+A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the identity, the config and the databases, and names what it replaces. A restore also refuses when the Radicle key in the archive has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, because it cannot compare anything without the key. `--no-sync` restores without the comparison. A repository in the home that has newer work than the archive stays, and work in it that the installed copy lacks is [kept aside](#commits-kept-aside), whoever wrote it. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled.
 
 [//]: # (The old heading's anchor. Links already sent out still use it.)
 <a id="the-fork-hazard-and-what-this-does-about-it"></a>
 
 ### Diverged history, and what this does about it
 
-Radicle signs your work in each repository with your key. Say you restore a backup taken before your last push. The restored repository is now behind what other nodes already hold from you. If you commit and push on top of it, you sign a second, conflicting history under your own identity. Other nodes cannot merge the two.
+Radicle signs your work in each repository with your key. Say you restore a backup taken before your last push. The restored repository is now behind what other nodes already hold from you. If you commit and push on top of it, you sign a second, conflicting history under your own identity. Starting the node can be enough, because a node signs again what was signed only once or by an older Radicle. Other nodes cannot merge the two.
 
-So before it hands back control, `restore` fetches every restored repository and asks other nodes what they hold of your work. A fetch alone cannot show the problem, because it never updates your own work in a repository you already have. What other nodes report is the only view of it this machine gets.
+So before it writes to your home, `restore` clones each archived repository from the nodes your config names. It asks them one after another, each through a node of its own that has your key, runs in an empty folder and connects to no other. It compares the clones with the archive and installs the copy that has more. It asks about a private repository only the nodes that the archive lists as its delegates or on its allow list, because any other would learn its id.
 
-`restore` then says what it found for each restored repository and what to do about it. It exits `3` when another node holds newer work of yours, or when it meant to compare a repository and could not. Do not commit or push in a repository it names until you have checked. `restore --json` lists the repositories by what was found.
+| What the network has | What `restore` installs | Exit code |
+|---|---|---|
+| The same work | The archive's copy | `0` |
+| Newer work of yours | The network's copy | `0` |
+| No copy on any of those nodes, and no other node announces it | The archive's copy | `0` |
+| Less than the archive | The archive's copy, listed for you to check | `3` |
+| Different work of yours | The network's copy. The archive's commits are [kept aside](#commits-kept-aside) | `3` |
+| No answer from one of those nodes | The newest copy that came, listed for you to check | `3` |
+| No copy on any of those nodes, but another node announces it | The archive's copy, listed for you to check | `3` |
+| Private, and none of those nodes may know of it | The archive's copy, listed for you to check | `3` |
+
+`restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. When one of your nodes handed over a copy at least as new as the archive's, that does not change the exit code, and a note lists the others: `these announce your repositories and were not asked, because your config does not name them`. When none did, a node in that list may be the only one with your newest work, so the exit code is `3`. `--json` has the whole list for each repository in `notAsked`.
+
+Exit code `0` needs an answer about every repository from every node that was to be asked, because the one that gave no answer may have the newest work. A node that lost its copy answers like one that never had it, so `restore` says only what the copies it got show. Less than the archive also needs a check, because those nodes may be behind another one. When git refuses the network's copy, `restore` installs the archive's, keeps the other aside and lists the repository for you to check.
+
+The comparison needs `rad` 1.8.0 or newer. An older one cannot tell when a node hands over an old copy of your work as the newest, so `restore` then compares nothing, installs the archive's copy and lists every repository for you to check. Update `rad`, then run the restore again with `--force`.
+
+`restore --json` lists the repositories by what was found.
+
+A node accepts one connection per key. Stop the node on every other machine that has your key before you restore, and expect up to two minutes of waiting when one ran just before.
+
+When `restore` lists a repository to check, do not start the node, write in the repository or announce it yet:
 
 ```
-✓ restored alice into ~/.radicle
-  2 repositories, 16 seeded and 3 followed policies
+! 1 repository was not checked:
+  rad:z<rid>: no answer from z6Mk<nid>
 
-✗ another node holds work of yours missing from these restored repositories:
-  rad:z<rid>
-
-✗ do not commit or push in these repositories yet
-  committing or pushing in them would make your history diverge for good
-  a fetch cannot fix this. It never updates your own work in a repository you already have
-  to see what the network holds, clone each one into a new, empty RAD_HOME
-
-  start the node with `rad node start`
+! check the repository before you start the node, write in it or announce it
+  starting the node signs your work again in the ones below. If another node has newer work of yours, that alone splits your history for good:
+    rad:z<rid>
+  nothing is newer if, since 2026-08-14, you wrote nothing in it and no other machine of yours started its node
+  if you are not sure, connect to the internet and run this restore again with --force. It never puts an older copy over a newer one
+  if a node still gives no answer, see "Checking a repository yourself" in the README
 ```
 
-After the fetches, `restore` waits twenty seconds for other nodes to report. A node that holds exactly your work reports nothing, so there is no signal that all answers are in.
+Where a repository to check is followed by `these announce it and were not asked, because your config does not name them` and node IDs, one of those nodes may have newer work of yours. Restoring again does not ask them, so [check it yourself](#checking-a-repository-yourself).
 
-For the same reason, `restore` never says a repository is up to date. To be sure a repository is current, clone it into a new, empty `RAD_HOME` and look at what the network holds for your identity.
+If a node in your config is gone for good, take it out of `preferredSeeds` and `connect` in the restored `config.json`, and check with the other nodes yourself as below.
 
-`--no-sync` turns the comparison off, for a machine with no network. `restore` then does not exit `3` over repositories it did not compare. Before you write in the restored repositories, clone each one into a new, empty `RAD_HOME` to check what the network holds.
+#### Repositories the archive leaves out
 
-`--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
+A repository you seed that is not in the archive has nothing to compare. Your node downloads it when it starts. If you wrote in one and are not a delegate of it, run `rad follow z6Mk<nid>` with your own node ID before you start the node. Without that the download leaves your own work out, and your next push there splits your history. `restore` lists these repositories and prints the command.
+
+#### Checking a repository yourself
+
+When running the restore again does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone a repository from one seed into an empty home, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
+
+#### Commits kept aside
+
+When the copy that `restore` installed lacks commits that another copy has, yours or a peer's, `restore` saves that other copy in `~/.radicle/kept-by-restore/` as git bundles and prints each path. A copy that git could not bundle is there as a folder, and the commands below take that path too. The file name says where the copy came from: `backup`, `home` or `network`. A bundle has every branch of the repository it came from. To get your work out of one, fetch it in a working copy and pick what you need:
+
+```sh
+git bundle list-heads ~/.radicle/kept-by-restore/<file>.bundle
+git fetch ~/.radicle/kept-by-restore/<file>.bundle \
+    refs/namespaces/z6Mk<nid>/refs/heads/main:refs/heads/kept
+```
+
+A backup does not include these files.
+
+#### Stopping a restore
+
+A restore that you stop, or that is killed, deletes its working folder and stops the node it started. After a power cut the next backup or restore deletes that folder. Nothing is installed until the network has been asked, so run the restore again from the start. If the stopped restore had already installed the identity, do not start the node. Run the restore again with `--force`.
+
+#### Without a network
+
+`--no-sync` turns the comparison off, for a machine with no network. The restore then exits `3`, because no repository was checked. Run it again with `--force` and without `--no-sync` when the machine is online, before you start the node or write in a repository.
+
+`--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one. An archive with its policies only in `policies.json`, such as one from Grove, is restored this way without the flag.
 
 A repository the archive included and this run could not put back is named and costs exit `3`, the same as a repository at risk of diverging: the rest of the restore stands, and the archive is untouched.
 
@@ -302,7 +346,9 @@ cat RESTORE.md                                       # the whole procedure, in p
 sh restore.sh ~/.radicle                             # or just run it
 ```
 
-`restore.sh` needs `git` and a POSIX shell. It uses `jq` when it is installed, to set each restored repository's `HEAD`, and skips that step when it is not. It takes the target home as its argument, falling back to `$RAD_HOME` and then to `$HOME/.radicle`, and refuses to run against a home that already holds an identity.
+`restore.sh` needs `git` and a POSIX shell. It uses `jq` when it is installed, to set each restored repository's `HEAD`, and skips that step when it is not. It takes the target home as its argument, falling back to `$RAD_HOME` and then to `$HOME/.radicle`, and refuses to write into a home that already holds a key, repositories, a node database or a config. It names a repository that git refuses, restores the others and exits `3`.
+
+It does not compare anything with the network. Follow step 4 of `RESTORE.md` before you start the node. When you are done, delete the folder you extracted into, because your private key is in it.
 
 ## `doctor`
 
@@ -461,11 +507,11 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD_BACKUP_IDENTITY_PASSPHRASE_FILE` | The passphrase for the `--identity` key, read from a file. |
 | `RAD_BACKUP_IDENTITY_PASSPHRASE` | The same, in the environment, which anything that can see the process can read. |
 | `RAD_SOCKET` | The control socket to ask about a running node, instead of the home's own. A command that finds a node on it says so by name rather than acting on the home. |
-| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key; `restore --words` reads it as the restored key's new passphrase. |
+| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key; `restore --words` reads it as the restored key's new passphrase. `restore` needs it when the key has a passphrase and there is no terminal to ask at. An empty value counts as not set. |
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
-| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, and the staging copy a restore is checked in. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory, and `move` and `verify --deep`, which work beside the Radicle home. |
+| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, the staging copy a restore is checked in, and the network's copies a restore compares it with. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory, and `move` and `verify --deep`, which work beside the Radicle home. |
 | `XDG_STATE_HOME` | Where this tool remembers what it last wrote. Holds no secrets. |
 
 ## What this tool doesn't do

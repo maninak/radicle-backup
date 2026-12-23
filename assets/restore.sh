@@ -45,6 +45,29 @@ for name in keys node storage keys/radicle.pub config.json \
 	fi
 done
 
+# The rule `rad-backup restore` applies. A home without its key still holds repositories and
+# policies, and an archive written over them takes away whatever is newer there. A folder that
+# cannot be listed counts as full.
+holds=""
+for name in storage node; do
+	if [ -e "$RAD_HOME/$name" ] && [ -n "$(ls -A "$RAD_HOME/$name" 2>&1)" ]; then
+		holds="$holds $name"
+	fi
+done
+for name in config.json keys/radicle.retired*; do
+	# Without a match the pattern itself comes back, and no file has that name
+	for path in "$RAD_HOME"/$name; do
+		if [ -e "$path" ] || [ -L "$path" ]; then
+			holds="$holds ${path#"$RAD_HOME"/}"
+		fi
+	done
+done
+if [ -n "$holds" ]; then
+	say "$RAD_HOME is not empty, and restoring would write over what is there:$holds" >&2
+	say "restore into a new folder instead: sh restore.sh <new-folder>" >&2
+	exit 1
+fi
+
 say "restoring into $RAD_HOME"
 mkdir -p "$RAD_HOME/keys" "$RAD_HOME/node" "$RAD_HOME/storage"
 
@@ -114,12 +137,23 @@ case "$git_major:$git_minor" in
 	;;
 esac
 
+# `fetch.fsckObjects`, as `rad-backup restore` does, because nothing else validates a bundle and
+# one can carry a tree entry named `.git`. Old imported history carries the faults named here
+# and no git acts on them, so they only warn.
+set -- -c fetch.fsckObjects=true
+for id in badDate badDateOverflow badEmail badName badTimezone missingEmail \
+	missingNameBeforeEmail missingSpaceBeforeDate missingSpaceBeforeEmail multipleAuthors \
+	zeroPaddedDate zeroPaddedFilemode; do
+	set -- "$@" -c "fetch.fsck.$id=warn"
+done
+
 restored=0
+failed=""
 for bundle in repos/*.bundle; do
 	[ -e "$bundle" ] || break
 	rid=$(basename "$bundle" .bundle)
-	# A real id is base58 and nothing else, as `rad-backup` also enforces. The glob already
-	# keeps `..` out, and this check keeps it out if ids are ever read from manifest.json.
+	# An id is letters and digits and nothing else, as `rad-backup` also enforces. The glob
+	# already keeps `..` out, and this check keeps it out if ids are ever read from manifest.json.
 	case "$rid" in
 	'' | *[!A-Za-z0-9]*)
 		say "skipping $bundle: '$rid' is not a repository id" >&2
@@ -127,18 +161,16 @@ for bundle in repos/*.bundle; do
 		;;
 	esac
 	target="$RAD_HOME/storage/$rid"
-	# Initialising follows a link at the repository's own name, and the archive's author knows
-	# which name to plant. It is skipped, because earlier repositories are already back.
-	if [ -L "$target" ]; then
-		say "skipping $rid: $target is a symlink, so it would be restored outside the home" >&2
+	# One bad repository must not cost the ones after it. A half-made folder goes, because `rad`
+	# would read it as a repository with no history.
+	if ! git init --bare --quiet "$target" ||
+		! git --git-dir "$target" "$@" \
+			fetch --quiet --force "$(pwd)/$bundle" 'refs/*:refs/*'; then
+		say "$rid could not be restored, and git says why above" >&2
+		rm -rf "$target"
+		failed="$failed $rid"
 		continue
 	fi
-
-	git init --bare --quiet "$target"
-	# fsckObjects, as `rad-backup restore` does, because nothing else validates a bundle and
-	# one can carry a tree entry named `.git`
-	git --git-dir "$target" -c fetch.fsckObjects=true \
-		fetch --quiet --force "$(pwd)/$bundle" 'refs/*:refs/*'
 	# Only the node's name and DID come back, the allowlist `rad-backup restore` applies. Git
 	# RUNS some config values (`core.pager`, `core.fsmonitor`, `ext::` urls), and an archive
 	# is a file somebody handed you. `--no-includes` stops `include.path` reaching elsewhere.
@@ -196,13 +228,17 @@ case "$restored" in
 1) counted="1 repository" ;;
 *) counted="$restored repositories" ;;
 esac
+# The home as one shell word, so a pasted command survives a `'` in the path
+home_word="RAD_HOME='$(printf '%s' "$RAD_HOME" | sed "s/'/'\\\\''/g")'"
 if [ -f node/policies.db ]; then
 	say "restored the identity, its policies and $counted"
+elif grep -q '"policy"' policies.json 2>/dev/null; then
+	say "restored the identity and $counted"
+	say "its policies are not restored yet, because this archive has them only in policies.json." \
+		"Run \`export $home_word\`, then follow step 2 of RESTORE.md" >&2
 else
 	say "restored the identity and $counted. This archive included no policies"
 fi
-# The home as one shell word, so a pasted command survives a `'` in the path
-home_word="RAD_HOME='$(printf '%s' "$RAD_HOME" | sed "s/'/'\\\\''/g")'"
 if [ "$restored" -gt 0 ]; then
 	say
 	say "to see your issues and patches again, run this once:"
@@ -211,9 +247,21 @@ if [ "$restored" -gt 0 ]; then
 	say "    $home_word rad issue cache --repo <rid>"
 	say "    $home_word rad patch cache --repo <rid>"
 fi
+if [ "$restored" -gt 0 ]; then
+	say
+	say "before you start the node or write in a repository, clone it into a new, empty home"
+	say "and compare. Step 4 of RESTORE.md shows how. If the network has newer work of yours,"
+	say "starting the node on this copy can split your history for good."
+fi
 say
-say "before writing to any restored repository, fetch what the network has:"
-say "    $home_word rad sync <rid> --fetch"
-say "writing on top of refs the network has already moved past makes your own history diverge for good."
+say "never run two nodes with this key at once."
 say
-say "and never run two nodes with this key at once."
+say "when you are done, delete the folder this script is in. Your private key is in it."
+if [ -n "$failed" ]; then
+	say >&2
+	say "these repositories could not be restored. The archive still has them:" >&2
+	for rid in $failed; do
+		say "    rad:$rid" >&2
+	done
+	exit 3
+fi

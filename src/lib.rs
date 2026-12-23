@@ -56,7 +56,11 @@ mod home;
 #[cfg(feature = "cli")]
 mod inventory;
 #[cfg(feature = "cli")]
+mod leftover;
+#[cfg(feature = "cli")]
 mod man;
+#[cfg(feature = "cli")]
+mod network;
 #[cfg(feature = "cli")]
 mod perms;
 #[cfg(feature = "cli")]

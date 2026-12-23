@@ -1160,7 +1160,7 @@ impl Protects {
             (Self::RadicleKey, Purpose::Sealing) => {
                 "choose a passphrase that is not empty. It protects your key on disk"
             }
-            (Self::RadicleKey, Purpose::Opening) => "give the passphrase for your Radicle key",
+            (Self::RadicleKey, Purpose::Opening) => "give the passphrase for this Radicle key",
         }
     }
 }
@@ -1212,6 +1212,16 @@ pub fn read_passphrase(
     Ok(first)
 }
 
+/// The Radicle key's passphrase from the environment. An empty value, or one that is not UTF-8,
+/// is none, as it is to `rad`, which would go on to ask for it.
+#[cfg(feature = "cli")]
+pub fn key_passphrase_from_env() -> Option<Zeroizing<String>> {
+    std::env::var(KEY_PASSPHRASE_ENV)
+        .ok()
+        .map(Zeroizing::new)
+        .filter(|given| !given.is_empty())
+}
+
 /// The passphrase from the file, else from the environment, else `None` for a prompt to ask.
 #[cfg(feature = "cli")]
 fn read_given_passphrase(
@@ -1227,6 +1237,9 @@ fn read_given_passphrase(
         return refuse_if_empty(trimmed, &format!("{} is empty", path.display()), remedy).map(Some);
     }
     let variable = protects.env();
+    if protects == Protects::RadicleKey {
+        return Ok(key_passphrase_from_env());
+    }
     if let Ok(value) = std::env::var(variable) {
         // `std::env::var` answers Ok("") for a set but empty variable, as the EnvironmentFile
         // line `RAD_BACKUP_PASSPHRASE=` gives. Unchecked, age encrypts to the empty string.

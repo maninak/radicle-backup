@@ -20,6 +20,10 @@ if [ -e "$RAD_HOME/keys/radicle" ] || [ -L "$RAD_HOME/keys/radicle" ]; then
   echo "a key is already there; move it aside, or point RAD_HOME somewhere empty" >&2
 elif [ -L "$RAD_HOME/keys" ] || [ -L "$RAD_HOME/node" ] || [ -L "$RAD_HOME/storage" ]; then
   printf '%s\n' "a directory this restore fills is a symlink, so the steps below would write outside $RAD_HOME; move it aside first" >&2
+# A home without its key still holds repositories and policies, and the steps below would write
+# older ones over them.
+elif [ -e "$RAD_HOME/config.json" ] || [ -n "$(ls -A "$RAD_HOME/storage" "$RAD_HOME/node" 2>/dev/null | grep -v ':$')" ] || ls "$RAD_HOME/keys" 2>/dev/null | grep -q '^radicle\.retired'; then
+  printf '%s\n' "$RAD_HOME is not empty, and the steps below would write over what is there. Point RAD_HOME at a new folder" >&2
 else
   mkdir -p "$RAD_HOME/keys" "$RAD_HOME/node"
 
@@ -51,12 +55,16 @@ ssh-keygen -l -f "$RAD_HOME/keys/radicle.pub"
 ```sh
 # All three are absent from an identity-tier archive, and node.db was only ever
 # included if the archive was taken with --with-node-db, hence the guards.
-[ -f node/policies.db ] && cp node/policies.db "$RAD_HOME/node/policies.db"
-[ -f node/notifications.db ] && cp node/notifications.db "$RAD_HOME/node/notifications.db"
-[ -f node/node.db ] && cp node/node.db "$RAD_HOME/node/node.db"
+if [ -L "$RAD_HOME/node" ] || [ -n "$(ls -A "$RAD_HOME/node" 2>&1)" ]; then
+  printf '%s\n' "$RAD_HOME/node is not the empty folder step 1 made, so nothing was copied over it" >&2
+else
+  [ -f node/policies.db ] && cp node/policies.db "$RAD_HOME/node/policies.db"
+  [ -f node/notifications.db ] && cp node/notifications.db "$RAD_HOME/node/notifications.db"
+  [ -f node/node.db ] && cp node/node.db "$RAD_HOME/node/node.db"
+fi
 ```
 
-If that database refuses to open because Radicle has moved on to a newer schema, use `policies.json` instead, which is the same content as text. Every line of it maps to one command:
+If the archive has no `node/policies.db`, or that database refuses to open because Radicle has moved on to a newer schema, use `policies.json` instead, which is the same content as text. Every line of it maps to one command:
 
 ```sh
 # `@sh` on every value, because these lines print commands you are about to run and the
@@ -73,14 +81,27 @@ jq -r '.following[] | select(.policy=="allow") | "rad follow \(.nid|@sh)"' polic
 jq -r '.following[] | select(.policy=="block") | "rad block \(.nid|@sh)"' policies.json
 ```
 
-Read that output, then run it.
+Read that output, then run it. In a home whose node has never started, `rad seed` can print an error after it saved the policy. `rad seed` with nothing after it lists what was saved.
 
 ## 3. Put the repositories back
 
 Each repository is one git bundle holding every ref, every peer's namespace and their signed refs.
 
 ```sh
-for bundle in repos/*.bundle; do
+# `fsckObjects` because nothing else validates a bundle's objects, and one can name a path like
+# `.git` or `..`. Old imported history carries the faults named here and no git acts on them,
+# so they only warn. git reads these settings on a bundle only from 2.46: on an older one the
+# objects go in unchecked, so check where the archive came from before trusting what it holds.
+set -- -c fetch.fsckObjects=true
+for id in badDate badDateOverflow badEmail badName badTimezone missingEmail \
+  missingNameBeforeEmail missingSpaceBeforeDate missingSpaceBeforeEmail multipleAuthors \
+  zeroPaddedDate zeroPaddedFilemode; do
+  set -- "$@" -c "fetch.fsck.$id=warn"
+done
+# Unpacking a bundle over a repository you already have rewinds it to the day of the archive.
+if [ -n "$(ls -A "$RAD_HOME/storage" 2>/dev/null)" ]; then
+  printf '%s\n' "$RAD_HOME/storage is not empty, so nothing was restored into it. Point RAD_HOME at a new folder and start again at step 1" >&2
+else for bundle in repos/*.bundle; do
   rid=$(basename "$bundle" .bundle)
   # `git init` walks through a link at a directory, so a `storage` or a repository name
   # pointed somewhere else builds the repository there instead. This is a separate paste from
@@ -89,13 +110,13 @@ for bundle in repos/*.bundle; do
     printf '%s\n' "skipping $rid: it would be restored outside $RAD_HOME" >&2
     continue
   fi
-  git init --bare --quiet "$RAD_HOME/storage/$rid"
-  # --force because the refs come from the bundle, not from a merge; fsckObjects because
-  # nothing else validates a bundle's objects, and one can name a path like `.git` or `..`.
-  # git reads that setting on a bundle only from 2.46: on an older one the objects go in
-  # unchecked, so check where the archive came from before trusting what it includes.
-  git --git-dir "$RAD_HOME/storage/$rid" -c fetch.fsckObjects=true \
-    fetch --quiet --force "$PWD/$bundle" 'refs/*:refs/*'
+  # --force because the refs come from the bundle, not from a merge.
+  if ! git init --bare --quiet "$RAD_HOME/storage/$rid" ||
+    ! git --git-dir "$RAD_HOME/storage/$rid" "$@" fetch --quiet --force "$PWD/$bundle" 'refs/*:refs/*'; then
+    printf '%s\n' "$rid could not be restored, and git says why above" >&2
+    rm -rf "$RAD_HOME/storage/$rid"
+    continue
+  fi
   # Only the name and DID, and asked for by name: this file is where git looks for
   # `core.pager` and `remote.<name>.url = ext::sh -c ...`, whose values it RUNS, and an
   # archive is a file somebody handed you. `git init` above wrote everything else itself.
@@ -113,10 +134,10 @@ for bundle in repos/*.bundle; do
   # the repository. That is fine for an archive you took yourself and not for one somebody
   # handed you: for that, run `restore.sh` beside this file, which refuses both.
   [ -n "$head" ] && git --git-dir "$RAD_HOME/storage/$rid" symbolic-ref HEAD "$head"
-done
+done; fi
 ```
 
-`restore.sh`, next to this file, is the same procedure with error handling, and it additionally refuses a bundle whose name is not a repository id, a `HEAD` that does not name a ref, and a home with a symlink anywhere it writes: the identity, its public key, `config.json`, a node database, one of the `keys`, `node` and `storage` directories, or a repository's own directory inside `storage`. It takes the target home as its argument (`sh restore.sh ~/.radicle`), falling back to `$RAD_HOME` and then `$HOME/.radicle`, and refuses to run against a home that already holds a key.
+`restore.sh`, next to this file, is the same procedure with error handling, and it additionally refuses a bundle whose name is not a repository id, a `HEAD` that does not name a ref, and a home with a symlink anywhere it writes: the identity, its public key, `config.json`, a node database, one of the `keys`, `node` and `storage` directories, or a repository's own directory inside `storage`. It takes the target home as its argument (`sh restore.sh ~/.radicle`), falling back to `$RAD_HOME` and then `$HOME/.radicle`, and refuses to write into a home that already holds a key, repositories, a node database or a config. It carries on past a repository git refuses, names it at the end and exits `3`.
 
 `rad issue list` and `rad patch list` read a cache that is not in the archive, so they show nothing until you rebuild it. Run `rad cob migrate` once, then this for each restored repository:
 
@@ -125,23 +146,83 @@ rad issue cache --repo <rid>
 rad patch cache --repo <rid>
 ```
 
-## 4. Before you write anything to a restored repository
+## 4. Before you start the node or write in a repository
 
 Read this part. It is the one way a restore can cost you something.
 
-Your own refs in each repository are signed as a chain. If this archive is older than what the network has, and you commit or push on top of it, you sign a second, conflicting history for yourself. Other nodes see that as a diverged history for your identity, and it does not resolve itself.
+Your work in each repository is signed as a chain. If the network has newer work of yours than this archive, a commit or a push on the restored copy signs a second chain, and so can the node just by starting. Other nodes refuse the second chain, and nothing can join the two again. `rad sync <rid> --fetch` does not help, because a fetch into a repository you already have never updates your own work.
 
-So, for every repository you restored and intend to write to:
+So clone each repository into a new, empty home first and compare. Ask one seed at a time, with a node that can connect to no other, because a node also fetches by itself and then nothing says whose copy you have. No other node with this key may run while you do, so stop the node of the restored home too, or the service that runs it. If you have `rad-backup`, its `restore` does all of this for you with the nodes in your config, and for a private repository only with those the archive says may have it, so a newer copy on any other node goes unseen. It lists the nodes that announce your repositories and were not asked, and you can check with them here.
+
+This step needs `rad` 1.8.0 or newer, which `rad --version` shows. An older one cannot tell when a node hands over an old copy of your work as the newest, so no result from it proves anything. Update `rad` first.
+
+Put the home you restored in the first line, and one entry of `preferredSeeds` from its `config.json` in the second. Without `jq`, copy `config.json` to `$check` and change those five settings in the copy yourself.
 
 ```sh
-rad sync <rid> --fetch     # get what the network has
+export RAD_HOME="${RAD_HOME:-$HOME/.radicle}"
+node=z6Mk<nid>@<host>:<port>
+rad node stop
+check=$(mktemp -d)
+mkdir "$check/keys" "$check/node" "$check/storage"
+cp -p "$RAD_HOME/keys/radicle" "$RAD_HOME/keys/radicle.pub" "$check/keys/"
+jq --arg node "$node" '.preferredSeeds = [$node] | .node.connect = [$node]
+  | .node.peers = {"type": "static"} | .node.listen = []
+  | .node.limits.connection.outbound = 1' "$RAD_HOME/config.json" > "$check/config.json"
+RAD_HOME="$check" rad node start
+# Repeat this one until it shows a tick beside that seed. It can take two minutes.
+RAD_HOME="$check" rad node status
 ```
 
-A fetch will not bring your own newer refs back: to a node that already has the repository it is a pull, and a pull ignores your own key. If you suspect this archive is behind, clone the repository into an empty home and look at what the network holds under your peer id before you write. `rad-backup restore` does that comparison for you, from what other nodes have announced. It compares after restoring, not before, so it names every repository where another node holds newer work of yours than this archive, and exits 3. That is a warning to read before you write, not a refusal that stopped anything.
+To check with a node that is not in `config.json`, you need its address. While the seed above has its tick, run `RAD_HOME="$check" rad node connect z6Mk<nid>` with the ID of the other node. It fails, because this node may connect to one only, and the error shows the address. If it shows none, ask whoever runs that node. Then start this step again with `z6Mk<nid>@<address>` in the second line.
+
+Then, for each repository, with its id in the first line. Do this for a private repository only with a node that is its delegate or on its allow list, because any other would learn its id. `rad inspect "rad:$z" --identity` shows both lists.
+
+```sh
+z=z<rid> seed=${node%%@*}
+theirs="$check/storage/$z" ours="$RAD_HOME/storage/$z"
+RAD_HOME="$check" rad seed "rad:$z" --scope all --no-fetch
+rm -rf "$theirs"
+RAD_HOME="$check" rad sync "rad:$z" --fetch --seed "$seed" --timeout 10m | tee "$check/said"
+connected=$(RAD_HOME="$check" rad node status | grep '│.*✓' | grep -o 'z6Mk[A-Za-z0-9]*')
+nid=$(RAD_HOME="$check" rad node status --only nid)
+mine="refs/namespaces/$nid/refs/rad/sigrefs"
+net=$(git --git-dir "$theirs" rev-parse --verify --quiet "$mine" 2>/dev/null)
+own=$(git --git-dir "$ours" rev-parse --verify --quiet "$mine")
+if [ ! -d "$ours" ]; then
+  echo "$ours does not exist. Set RAD_HOME to the home you restored and start this step again"
+elif [ -z "$nid" ] || [ "$connected" != "$seed" ] || [ ! -d "$theirs" ] ||
+  ! grep -q "Fetched from $seed" "$check/said"; then
+  echo "NOTHING was compared"
+elif [ -z "$net" ] || git --git-dir "$ours" merge-base --is-ancestor "$net" "$own" 2>/dev/null; then
+  echo "KEEP the restored copy"
+elif [ -z "$own" ] || git --git-dir "$theirs" merge-base --is-ancestor "$own" "$net" 2>/dev/null; then
+  echo "SWAP in the network's copy"
+else
+  echo "SPLIT"
+fi
+```
+
+- **KEEP.** The restored copy has all the work of yours that the network's copy has. Change nothing. If `rad carry` still names that seed, the seed announced work of yours that it did not hand over here, so write nothing in the repository and run this block again.
+- **SWAP.** The network has newer work of yours. Move the restored copy out of the way with `mv "$ours" "$RAD_HOME/$z.replaced-$(date +%s)"`, then put the clone in its place with `mv "$theirs" "$ours"`. Then run `rad issue cache --repo "rad:$z"` and `rad patch cache --repo "rad:$z"`, because the lists of issues and patches still show the old copy.
+- **SPLIT.** Each copy has work of yours that the other lacks. Swap them as above, because other nodes refuse the restored one. The folder you moved still has every commit of the copy you replaced.
+- **NOTHING.** The seed did not hand it over. Check that it is the only node with a tick in `RAD_HOME="$check" rad node status`, then run this block again. When another node has a tick, stop this one as below and start this step again. If the error for that seed says `fetch handshake (connection reset)`, it most likely does not have the repository. Any other error, `peer disconnected` included, means it may have it, so do not start the node until that seed answers.
+
+If you reached each of your seeds and each node `rad-backup` named, and none has the repository, the archive is the only copy, and you can use it as it is.
+
+When a seed is compared, stop the node and delete its folder, because your private key is in it. One seed may be behind another, so then start this step again with the next one:
+
+```sh
+RAD_HOME="$check" rad node stop
+rm -rf "$check"
+```
 
 ## 5. One node, one key
 
 Never run two nodes with this key at the same time. They will both sign refs, and they will disagree. If the machine this archive came from is still running its node, stop it before you start the restored one.
+
+## 6. Delete the extracted folder
+
+The folder you extracted this archive into holds your private key and everything else in the archive, without the archive's encryption. Delete the folder when the restored home works. Keep the archive.
 
 ## What is in here
 

@@ -69,6 +69,10 @@ impl Policies {
         self.following.iter().filter(|p| p.policy == "block")
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.seeding.is_empty() && self.following.is_empty()
+    }
+
     /// Every row's identifier, sorted and listed once each.
     pub fn identifiers(&self) -> Vec<String> {
         self.seeding

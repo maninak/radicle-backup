@@ -391,8 +391,8 @@ pub struct Verify {
     #[command(flatten)]
     pub target: ArchiveArg,
 
-    /// Also restore the archive into a temporary directory and check that its keys match the
-    /// identity it names.
+    /// Also restore the archive into a temporary directory, repositories included, and check
+    /// that its keys match the identity it names.
     #[arg(long)]
     pub deep: bool,
 }
@@ -404,15 +404,17 @@ pub struct Restore {
     pub archive: Option<PathBuf>,
 
     /// Restore even when the Radicle home already holds an identity, repositories, a node
-    /// database or a config. What is there gets overwritten.
+    /// database or a config. What is there gets overwritten, except a repository with newer
+    /// work than the archive.
     #[arg(long)]
     pub force: bool,
 
-    /// Skip comparing the restored repositories with the network.
+    /// Skip comparing the archive with the network.
     ///
-    /// Other nodes may hold newer work of yours than the archive. Writing to a restored
-    /// repository then makes your history diverge for good. Before you write, clone each
-    /// repository into a new, empty RAD_HOME to check what the network holds.
+    /// Other nodes may hold newer work of yours than the archive. Starting the node or writing
+    /// to a restored repository then makes your history diverge for good. When you are online,
+    /// run the restore again with --force and without this flag before you do either. A
+    /// restore with this flag exits 3 when the archive has repositories.
     ///
     /// Without this flag, a restore that could not do the comparison exits 3.
     #[arg(long, alias = "no-reconcile")]

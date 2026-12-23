@@ -165,12 +165,24 @@ impl Record {
 pub fn path_in(base: &Path, did: &str) -> PathBuf {
     // The node id is filename-safe, and a bare one names the same file as the full DID
     let node_id = did.strip_prefix("did:key:").unwrap_or(did);
-    base.join("rad-backup").join(format!("{node_id}.json"))
+    base.join(DIRECTORY).join(format!("{node_id}.json"))
 }
+
+/// This tool's folder in the user's state directory
+const DIRECTORY: &str = "rad-backup";
 
 /// The path of the record for `did` under `XDG_STATE_HOME`, or `~/.local/state`.
 pub fn path_from_env(did: &str) -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_STATE_HOME") {
+    Ok(path_in(&base_from_env()?, did))
+}
+
+/// Where this tool keeps its state.
+pub fn directory_from_env() -> Result<PathBuf> {
+    Ok(base_from_env()?.join(DIRECTORY))
+}
+
+fn base_from_env() -> Result<PathBuf> {
+    Ok(match std::env::var_os("XDG_STATE_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => {
             let home = std::env::var_os("HOME").ok_or_else(|| {
@@ -181,8 +193,7 @@ pub fn path_from_env(did: &str) -> Result<PathBuf> {
             })?;
             PathBuf::from(home).join(".local").join("state")
         }
-    };
-    Ok(path_in(&base, did))
+    })
 }
 
 /// The stored record of an identity, if any.
