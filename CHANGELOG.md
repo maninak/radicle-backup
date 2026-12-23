@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
 - `restore --force` now keeps the home's `config.json` and policies in `kept-by-restore` when the archive's differ. It used to overwrite them.
 - `restore --force` now leaves the key in the home as it is, with its passphrase, when the archive has the same key. It used to replace it with the archive's.
+- `restore` now refuses, with exit code `4`, when `keys/radicle` is a link to a file that is not there, such as one on a detached disk. It used to replace the link with the archive's key.
 - `restore` now lists the repositories you seed that are not in the restored home, and says how to get your own work back in them.
 - `restore` now asks for the passphrase of the Radicle key in the archive, because the comparison needs the key. After three wrong tries it stops before it installs anything. It also stops, with exit code `4`, when `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, such as under cron.
 - `restore` compares with the network only with `rad` 1.8.0 or newer. With an older one it installs the archive's copies, lists every repository for you to check and exits `3`.

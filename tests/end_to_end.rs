@@ -1227,6 +1227,23 @@ fn a_restore_asks_again_for_a_mistyped_passphrase_and_installs_nothing_without_t
     assert!(!ran.status.success(), "{}", stdout(&ran));
     assert!(!home.exists(), "{}", stdout(&ran));
 
+    // It opens the archive's key, and the home keeps its own under another one
+    let home = fixture.path("changed");
+    std::fs::create_dir_all(home.join("keys")).expect("the home is creatable");
+    let mine = key_file(0, Some("a newer passphrase"));
+    std::fs::write(home.join("keys/radicle"), mine).expect("the key is writable");
+    let mut asked = network.command(&archive, &home);
+    asked.arg("--force");
+    let mut command = at_a_terminal(&asked, "");
+    command.env_remove("RAD_PASSPHRASE");
+    let ran = run_piping(command, KEY_PASSPHRASE);
+    let said = stdout(&ran);
+    let (_, advice) = said.split_once("will not show yet").expect(&said);
+    let typed = advice.find("passphrase you typed").expect(&said);
+    let auth = advice.find("rad auth").expect(&said);
+    assert!(typed < auth, "{said}");
+    assert!(advice.contains("restore again with --force"), "{said}");
+
     // rad takes an empty value for none and asks, on a screen this tool captures
     let home = fixture.path("empty");
     let mut command = at_a_terminal(&network.command(&archive, &home), "");
@@ -3883,18 +3900,16 @@ fn a_forced_restore_leaves_a_key_whose_passphrase_changed_as_it_is() {
 
     let fixture = Fixture::create("key-changed");
     let mine = key_file(0, Some("a newer passphrase"));
-    let (ran, home) = restore_over_the_key(&fixture, &mine, &[]);
+    let (ran, home) = restore_over_the_key(&fixture, &mine, &["--quiet"]);
     assert_success(&ran, "restoring over the same identity");
     let left = std::fs::read(home.join("keys/radicle")).expect("the key is readable");
     assert!(left == mine, "the key was replaced: {}", stderr(&ran));
     let kept = std::fs::metadata(home.join("keys/radicle")).expect("it is there");
     assert_eq!(kept.permissions().mode() & 0o777, 0o600);
     assert!(!home.join("keys/radicle.retired").exists());
-    assert!(
-        stderr(&ran).contains("kept the key already in this home"),
-        "{}",
-        stderr(&ran)
-    );
+    let said = stderr(&ran);
+    assert!(said.contains("kept the key already in this home"), "{said}");
+    assert!(said.contains("restore again with --force"), "{said}");
 }
 
 #[test]
@@ -3923,10 +3938,23 @@ fn a_private_key_beside_the_public_half_of_another_is_kept_when_a_restore_replac
     // The public half beside it was the archive's, so the note must not call it this key's
     assert!(!note.contains("radicle.retired.pub"), "{note}");
     assert!(!home.join("keys/radicle.retired.pub").exists());
-    assert_eq!(
-        std::fs::read(home.join("keys/radicle")).expect("the key is readable"),
-        std::fs::read(fixture.home().join("keys/radicle")).expect("the key is readable")
-    );
+    let archived = std::fs::read(fixture.home().join("keys/radicle")).expect("it is readable");
+    let installed = || std::fs::read(home.join("keys/radicle")).unwrap_or_default();
+    assert!(installed() == archived, "{}", stderr(&ran));
+
+    // A note that cannot be written must not leave the home without a key
+    let note = home.join("keys/DISPLACED.txt");
+    std::fs::remove_file(&note).expect("the note is removable");
+    std::fs::create_dir(&note).expect("its name is occupiable");
+    std::fs::write(home.join("keys/radicle"), &stranger).expect("the key is writable");
+    let archive = only_archive(&fixture.path("backups"));
+    let archive = archive.to_string_lossy();
+    let ran = fixture.run(&["restore", "--force", "--yes", "--quiet", &archive], &home);
+    assert_success(&ran, "restoring with no way to write the note");
+    assert!(installed() == archived, "{}", stderr(&ran));
+    let said = stderr(&ran);
+    assert!(said.contains("radicle.retired.2"), "{said}");
+    assert!(said.contains("DISPLACED.txt"), "{said}");
 }
 
 /// Nobody can answer, so the question refuses. Settings copied aside before it would say that
@@ -3991,6 +4019,33 @@ fn a_kept_key_whose_passphrase_is_not_known_says_so_when_the_lists_cannot_be_reb
         "{said}"
     );
     assert!(!said.contains("rad auth"), "{said}");
+    let (_, advice) = said
+        .split_once("RAD_PASSPHRASE does not open")
+        .expect(&said);
+    assert!(advice.contains("restore again with --force"), "{said}");
+}
+
+/// The disk the key is on may only be detached, so the link is no free place for another key.
+#[test]
+#[cfg(unix)]
+fn a_restore_leaves_a_key_link_whose_target_is_missing_and_refuses() {
+    let fixture = Fixture::create("key-link");
+    let archive = full_backup(&fixture).to_string_lossy().into_owned();
+    let home = fixture.path("linked");
+    let (link, target) = (home.join("keys/radicle"), fixture.path("detached/radicle"));
+    std::fs::create_dir_all(home.join("keys")).expect("the home is creatable");
+    std::os::unix::fs::symlink(&target, &link).expect("the link is creatable");
+    for args in [
+        &["restore", "--no-sync", &archive][..],
+        &["restore", "--no-sync", "--force", "--yes", &archive],
+        &["restore", "--words"],
+    ] {
+        let ran = fixture.run(args, &home);
+        let said = stderr(&ran);
+        assert_eq!(ran.status.code(), Some(4), "{args:?}: {said}");
+        assert!(said.contains(&target.display().to_string()), "{said}");
+        assert_eq!(std::fs::read_link(&link).expect("it is a link"), target);
+    }
 }
 
 /// A backup is no check, and a home with no record can be a restored one.

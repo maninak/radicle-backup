@@ -120,7 +120,28 @@ fn refuse_a_link_that_appeared_mid_restore(home: &Home, settled: &[Settled]) -> 
     ))
 }
 
+/// Refuses a home whose key is a link to a file that is not there, such as one on a detached
+/// disk. The key may still exist, and a restore would put a file in place of the link.
+fn refuse_a_key_link_that_leads_nowhere(home: &Home) -> Result<()> {
+    let key = home.secret_key();
+    let Ok(target) = std::fs::read_link(&key) else {
+        return Ok(());
+    };
+    match std::fs::metadata(&key) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::refused(
+            format!(
+                "{} is a link to {}, which is not there",
+                key.display(),
+                target.display()
+            ),
+            "attach the disk it is on, or move the link aside, then restore again",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
+    refuse_a_key_link_that_leads_nowhere(&ctx.home)?;
     // The links are settled before the `--words` branch, which also writes a key into `keys`
     let settled = settle_directories_that_point_elsewhere(ctx)?;
     if args.words {
@@ -143,7 +164,8 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
         if home.holds_identity()? {
             return Err(Error::refused(
                 format!("{} already holds an identity", home.path().display()),
-                "move it aside, restore into a different --home, or pass --force to overwrite it",
+                "move it aside, restore into a different --home, or pass --force to restore over \
+                 it, which keeps a key that is the same as the archive's",
             ));
         }
         let occupied = home.what_a_restore_would_overwrite();
@@ -493,6 +515,8 @@ enum KeyHere {
 /// different pairs. One that cannot be read is treated as a different key.
 fn settle_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<KeyHere> {
     let existing = ctx.home.secret_key();
+    // Asked again, because the disk can go while the archive unpacks
+    refuse_a_key_link_that_leads_nowhere(&ctx.home)?;
     // Not `exists`, which answers `false` for a file that may not be looked at
     match std::fs::metadata(&existing) {
         Ok(_) => {}
@@ -545,23 +569,29 @@ fn keep_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<()> {
     if *read(&existing)? == *read(&staging.join("keys/radicle"))? {
         return Ok(());
     }
-    let is_encrypted = SecretKey::read(&existing)?.protection().is_encrypted();
-    ctx.term.step(match is_encrypted {
-        true => {
-            "kept the key already in this home, so its passphrase is the one it had before this \
-             restore"
-        }
-        false => "kept the key already in this home, which has no passphrase",
-    });
-    // Nothing here tells a passphrase the user knows from a forgotten one or a damaged file
-    if is_encrypted {
-        ctx.term.hint(&format!(
-            "if that passphrase does not open it, move {} out of the home and restore again with \
-             --force",
-            existing.display()
-        ));
+    if !SecretKey::read(&existing)?.protection().is_encrypted() {
+        ctx.term
+            .step("kept the key already in this home, which has no passphrase");
+        return Ok(());
     }
+    // A warning, because nothing here tells a passphrase the user knows from a forgotten one or a
+    // damaged file
+    ctx.term.warn(
+        "kept the key already in this home, so its passphrase is the one it had before this restore",
+    );
+    ctx.term.detail(&format!(
+        "if that passphrase does not open it, {}",
+        how_to_install_the_archives_key(ctx)
+    ));
     Ok(())
+}
+
+/// What a user does who cannot open the key a restore kept in the home.
+fn how_to_install_the_archives_key(ctx: &Ctx) -> String {
+    format!(
+        "move {} out of the home and restore again with --force",
+        ctx.home.secret_key().display()
+    )
 }
 
 /// Moves a private key that is not the archive's aside, and leaves a note beside it saying what
@@ -570,9 +600,9 @@ fn retire_the_displaced_key(ctx: &Ctx, here: Option<&Identity>) -> Result<()> {
     let existing = ctx.home.secret_key();
     let to = crate::cmd::migrate::retired_path(&ctx.home.keys_dir());
     std::fs::rename(&existing, &to).map_err(|e| Error::io(&existing, e))?;
-    // Said before anything else can fail
+    // Said before anything else can fail, and under `--quiet` too
     ctx.term
-        .step(&format!("kept the replaced key as {}", to.display()));
+        .warn(&format!("kept the replaced key as {}", to.display()));
     // The public half goes with it. Without it the retired file is a private key nobody can
     // identify, and `install` overwrites keys/radicle.pub moments later. The half of another key
     // stays behind, because under the retired name it would vouch for the wrong one.
@@ -594,12 +624,18 @@ fn retire_the_displaced_key(ctx: &Ctx, here: Option<&Identity>) -> Result<()> {
             )),
         }
     }
-    write_displaced_note(
+    // Only a warning, because an error here would leave the home without a key
+    if let Err(e) = write_displaced_note(
         ctx,
         &to,
         here.map(Identity::did).as_deref(),
         kept.as_deref(),
-    )
+    ) {
+        ctx.term.warn(&format!(
+            "no note in the keys directory says what that key is: {e}"
+        ));
+    }
+    Ok(())
 }
 
 /// Appends a note to `keys/DISPLACED.txt` saying what the displaced key beside it is.
@@ -1015,11 +1051,14 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
         .ok()
         .filter(|key| key.protection().is_encrypted());
     let opens = |given: &Zeroizing<String>| {
-        (locked.as_ref()).is_none_or(|key| key.seed(Some(given)).is_ok())
+        (locked.as_ref()).is_some_and(|key| key.seed(Some(given)).is_ok())
     };
+    let was_given_one = passphrase.is_some();
     let passphrase = passphrase.filter(opens);
     let is_key_locked = passphrase.is_none() && locked.is_some();
-    let is_env_wrong = crypt::key_passphrase_from_env().is_some_and(|given| !opens(&given));
+    let is_typed_wrong = was_given_one && is_key_locked;
+    let is_env_wrong =
+        is_key_locked && crypt::key_passphrase_from_env().is_some_and(|given| !opens(&given));
     let rad = Rad::unlocked(ctx.home.path(), passphrase);
     if !rad.is_available() {
         ctx.term.warn(&format!(
@@ -1062,6 +1101,22 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
                 "RAD_PASSPHRASE does not open the key in this home. Set the right one before you \
                  retry",
             );
+            ctx.term.detail(&format!(
+                "if you don't know it, {}",
+                how_to_install_the_archives_key(ctx)
+            ));
+        } else if is_typed_wrong {
+            ctx.term.detail(
+                "the passphrase you typed opens the archive's key, not the one in this home",
+            );
+            ctx.term.detail(&format!(
+                "if you don't know the one for this home, {}",
+                how_to_install_the_archives_key(ctx)
+            ));
+            ctx.term.detail(&format!(
+                "if you do, start an ssh-agent if none runs, then run `{home} rad auth` before you \
+                 retry"
+            ));
         } else if is_key_locked {
             ctx.term.detail(
                 "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none runs",
