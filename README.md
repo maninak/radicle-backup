@@ -275,7 +275,7 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 
 Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
 
-A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the identity, the config and the databases, and names what it replaces. A restore also refuses when the Radicle key in the archive has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, because it cannot compare anything without the key. `--no-sync` restores without the comparison. A repository in the home that has newer work than the archive stays, and work in it that the installed copy lacks is [kept aside](#commits-kept-aside), whoever wrote it. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled.
+A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the identity, the config and the databases, and names what it replaces. When the home's `config.json` or policies differ from the archive's, the home's version is [kept aside](#commits-kept-aside). A restore also refuses when the Radicle key in the archive has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, because it cannot compare anything without the key. `--no-sync` restores without the comparison. A repository in the home that has newer work than the archive stays, and work in it that the installed copy lacks is [kept aside](#commits-kept-aside), whoever wrote it. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled.
 
 [//]: # (The old heading's anchor. Links already sent out still use it.)
 <a id="the-fork-hazard-and-what-this-does-about-it"></a>
@@ -290,11 +290,12 @@ So before it writes to your home, `restore` clones each archived repository from
 |---|---|---|
 | The same work | The archive's copy | `0` |
 | Newer work of yours | The network's copy | `0` |
-| No copy on any of those nodes, and no other node announces it | The archive's copy | `0` |
+| Public, no copy on any of those nodes, and no other node announces it | The archive's copy | `0` |
 | Less than the archive | The archive's copy, listed for you to check | `3` |
 | Different work of yours | The network's copy. The archive's commits are [kept aside](#commits-kept-aside) | `3` |
 | No answer from one of those nodes | The newest copy that came, listed for you to check | `3` |
 | No copy on any of those nodes, but another node announces it | The archive's copy, listed for you to check | `3` |
+| Private, and a node allowed to have it handed over no copy | The newest copy that came, listed for you to check | `3` |
 | Private, and none of those nodes may know of it | The archive's copy, listed for you to check | `3` |
 
 `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. When one of your nodes handed over a copy at least as new as the archive's, that does not change the exit code, and a note lists the others: `these announce your repositories and were not asked, because your config does not name them`. When none did, a node in that list may be the only one with your newest work, so the exit code is `3`. `--json` has the whole list for each repository in `notAsked`.
@@ -320,7 +321,6 @@ When `restore` lists a repository to check, do not start the node, write in the 
   no answer about example-tool from:
     z6Mk<nid>
   starting your node could split your history for good, if another node has newer work of yours
-  there is nothing to check if you wrote nothing in it since 2026-08-14 and ran no other node with this key
   to check it, run:
     rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age --force
   if a node still gives no answer, see "Checking a repository yourself" in the README
@@ -328,7 +328,7 @@ When `restore` lists a repository to check, do not start the node, write in the 
 
 Where a repository to check is followed by `these announce it and were not asked, because your config does not name them` and node IDs, one of those nodes may have newer work of yours. Restoring again does not ask them, so [check it yourself](#checking-a-repository-yourself).
 
-If a node in your config is gone for good, take it out of `preferredSeeds` and `connect` in the restored `config.json`, and check with the other nodes yourself as below.
+If a node in your config is gone for good, check with the other nodes yourself as below. After your last restore, take it out of `preferredSeeds` and `connect` in `config.json`, because each restore puts the archive's config back.
 
 #### Repositories the archive leaves out
 
@@ -341,6 +341,8 @@ First run the restore again with the command it printed. Its `--force` never put
 Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone from one seed, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
 
 #### Commits kept aside
+
+A `config.json` or policy database that a restore replaced is in `~/.radicle/kept-by-restore/` as `config-from-home-<time>.json` or `policies-from-home-<time>.db`.
 
 When the copy that `restore` installed lacks commits that another copy has, yours or a peer's, `restore` saves that other copy in `~/.radicle/kept-by-restore/` as git bundles and prints each path. A copy that git could not bundle is there as a folder, and the commands below take that path too. The file name says where the copy came from: `backup`, `home` or `network`. A bundle has every branch of the repository it came from. To get your work out of one, fetch it in a working copy and pick what you need:
 

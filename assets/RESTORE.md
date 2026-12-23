@@ -202,7 +202,7 @@ else
 fi
 ```
 
-- **KEEP.** The restored copy has all the work of yours that the network's copy has. Change nothing. If `rad carry` still names that seed, the seed announced work of yours that it did not hand over here, so write nothing in the repository and run this block again.
+- **KEEP.** The restored copy has all the work of yours that the network's copy has. Change nothing.
 - **SWAP.** The network has newer work of yours. Move the restored copy out of the way with `mv "$ours" "$RAD_HOME/$z.replaced-$(date +%s)"`, then put the clone in its place with `mv "$theirs" "$ours"`. Then run `rad issue cache --repo "rad:$z"` and `rad patch cache --repo "rad:$z"`, because the lists of issues and patches still show the old copy.
 - **SPLIT.** Each copy has work of yours that the other lacks. Swap them as above, because other nodes refuse the restored one. The folder you moved still has every commit of the copy you replaced.
 - **NOTHING.** The seed did not hand it over. Check that it is the only node with a tick in `RAD_HOME="$check" rad node status`, then run this block again. When another node has a tick, stop this one as below and start this step again. If the error for that seed says `fetch handshake (connection reset)`, it most likely does not have the repository. Any other error, `peer disconnected` included, means it may have it, so do not start the node until that seed answers.
