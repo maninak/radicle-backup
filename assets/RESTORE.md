@@ -156,7 +156,7 @@ So clone each repository into a new, empty home first and compare. Ask one seed 
 
 This step needs `rad` 1.8.0 or newer, which `rad --version` shows. An older one cannot tell when a node hands over an old copy of your work as the newest, so no result from it proves anything. Update `rad` first.
 
-Put the home you restored in the first line, and one entry of `preferredSeeds` from its `config.json` in the second. Without `jq`, copy `config.json` to `$check` and change those five settings in the copy yourself.
+Put the home you restored in the first line, and one entry of `preferredSeeds` from its `config.json` in the second. If your config names no node, use the address of a seed you pushed to (Radicle's own are `z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7@iris.radicle.network:8776` and `z6Mkmqogy2qEM2ummccUthFEaaHvyYmYBYh3dbe9W4ebScxo@rosa.radicle.network:8776`), and add your seeds to `preferredSeeds` before the next backup, because `rad-backup restore` asks only the nodes in the archive's config. Without `jq`, copy `config.json` to `$check` and change those five settings in the copy yourself.
 
 ```sh
 export RAD_HOME="${RAD_HOME:-$HOME/.radicle}"
@@ -175,7 +175,7 @@ RAD_HOME="$check" rad node status
 
 To check with a node that is not in `config.json`, you need its address. While the seed above has its tick, run `RAD_HOME="$check" rad node connect z6Mk<nid>` with the ID of the other node. It fails, because this node may connect to one only, and the error shows the address. If it shows none, ask whoever runs that node. Then start this step again with `z6Mk<nid>@<address>` in the second line.
 
-Then, for each repository, with its id in the first line. Do this for a private repository only with a node that is its delegate or on its allow list, because any other would learn its id. `rad inspect "rad:$z" --identity` shows both lists.
+Then, for each repository, with its id in the first line. Do this for a private repository only with a node that is its delegate or on its allow list, because any other would learn its id. `rad inspect "rad:$z" --identity` shows both lists. If they name only you, there is no node to ask. The archive is then the only copy, unless you have a newer archive, another machine ran with this key, or you shared the repository or made it public after the backup.
 
 ```sh
 z=z<rid> seed=${node%%@*}
@@ -207,7 +207,9 @@ fi
 - **SPLIT.** Each copy has work of yours that the other lacks. Swap them as above, because other nodes refuse the restored one. The folder you moved still has every commit of the copy you replaced.
 - **NOTHING.** The seed did not hand it over. Check that it is the only node with a tick in `RAD_HOME="$check" rad node status`, then run this block again. When another node has a tick, stop this one as below and start this step again. If the error for that seed says `fetch handshake (connection reset)`, it most likely does not have the repository. Any other error, `peer disconnected` included, means it may have it, so do not start the node until that seed answers.
 
-If you reached each of your seeds and each node `rad-backup` named, and none has the repository, the archive is the only copy, and you can use it as it is.
+If your config names no node, `rad-backup` could not name the other nodes that have your repositories. While the seed has its tick, run `RAD_HOME="$check" rad node routing --rid "rad:$z"`, and check with every other node it lists.
+
+If you reached each of your seeds and each node that `rad-backup` or `rad node routing` named, and none has the repository, the archive is the only copy, and you can use it as it is.
 
 When a seed is compared, stop the node and delete its folder, because your private key is in it. One seed may be behind another, so then start this step again with the next one:
 

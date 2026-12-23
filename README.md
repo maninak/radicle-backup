@@ -265,13 +265,17 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ✓ no copy from the nodes in your config has work of yours missing from 2 restored repositories:
     example-app
     example-tool
-  only the nodes in your config were asked, so a newer copy on any other node goes unseen
+  only the nodes in your config were asked, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen
+
+! if the machine this archive came from still runs its node, stop it before you start yours
 
 · rebuilding the lists of issues and patches of 2 repositories
 
   to start your node, run:
     rad node start
 ```
+
+In this sample, nodes in the config are allowed to have both private repositories and handed them over. A private repository that you shared with nobody ends in exit code `3` instead, because there is no node to ask. See [Checking a repository yourself](#checking-a-repository-yourself).
 
 Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
 
@@ -291,6 +295,7 @@ So before it writes to your home, `restore` clones each archived repository from
 | The same work | The archive's copy | `0` |
 | Newer work of yours | The network's copy | `0` |
 | Public, no copy on any of those nodes, and no other node announces it | The archive's copy | `0` |
+| Public, and your config names no node | The archive's copy, listed for you to check | `3` |
 | Less than the archive | The archive's copy, listed for you to check | `3` |
 | Different work of yours | The network's copy. The archive's commits are [kept aside](#commits-kept-aside) | `3` |
 | No answer from one of those nodes | The newest copy that came, listed for you to check | `3` |
@@ -303,8 +308,6 @@ So before it writes to your home, `restore` clones each archived repository from
 Exit code `0` needs an answer about every repository from every node that was to be asked, because the one that gave no answer may have the newest work. A node that lost its copy answers like one that never had it, so `restore` says only what the copies it got show. Less than the archive also needs a check, because those nodes may be behind another one. When git refuses the network's copy, `restore` installs the archive's, keeps the other aside and lists the repository for you to check.
 
 The comparison needs `rad` 1.8.0 or newer. An older one cannot tell when a node hands over an old copy of your work as the newest, so `restore` then compares nothing, installs the archive's copy and lists every repository for you to check. Update `rad`, then run the restore again with `--force`.
-
-`restore --json` lists the repositories by what was found.
 
 A node accepts one connection per key. Stop the node on every other machine that has your key before you restore, and expect up to two minutes of waiting when one ran just before.
 
@@ -326,7 +329,7 @@ When `restore` lists a repository to check, do not start the node, write in the 
   if a node still gives no answer, see "Checking a repository yourself" in the README
 ```
 
-Where a repository to check is followed by `these announce it and were not asked, because your config does not name them` and node IDs, one of those nodes may have newer work of yours. Restoring again does not ask them, so [check it yourself](#checking-a-repository-yourself).
+Where `restore` prints `these nodes announce <repository> and were not asked, because your config does not name them:` with node IDs under it, one of those nodes may have newer work of yours. Restoring again does not ask them, so [check it yourself](#checking-a-repository-yourself).
 
 If a node in your config is gone for good, check with the other nodes yourself as below. After your last restore, take it out of `preferredSeeds` and `connect` in `config.json`, because each restore puts the archive's config back.
 
@@ -336,7 +339,17 @@ A repository you seed that is not in the archive has nothing to compare. Your no
 
 #### Checking a repository yourself
 
-First run the restore again with the command it printed. Its `--force` never puts an older copy over a newer one. When that does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. For each seed, clone the repository into a new, empty `RAD_HOME`. If a clone holds work of yours that is missing from the restored repository, do not start the node or write in that repository.
+If `restore` says that a private repository was shared with nobody, there was no node to ask when the backup was taken. Newer work of yours can still be in one of these places:
+
+- **A newer archive.** Restore that one with `--force`.
+- **Another machine that ran with this key.** Stop its node, run `rad backup` there and restore that archive here with `--force`.
+- **Other nodes,** if you allowed one or made the repository public after the backup. Check with them as below.
+
+If none of these applies, the archive is the only copy, and this repository is no reason to keep your node stopped.
+
+If `restore` printed a command, run that first. Its `--force` never puts an older copy over a newer one. When that does not help, or it printed none, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. For each seed, clone the repository into a new, empty `RAD_HOME`. If a clone holds work of yours that is missing from the restored repository, do not start the node or write in that repository.
+
+Your config names its nodes in `preferredSeeds` and `connect`, and `rad` 1.10.3 and later writes none into a new one. In that case, use the address of a seed you pushed to. Radicle's two bootstrap seeds are `z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7@iris.radicle.network:8776` and `z6Mkmqogy2qEM2ummccUthFEaaHvyYmYBYh3dbe9W4ebScxo@rosa.radicle.network:8776`. `restore` was connected to no node, so it could not list the others that have your repositories. Step 4 below shows how to list them, and each one needs the same check before you start your node.
 
 Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone from one seed, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
 
@@ -360,7 +373,7 @@ A restore that you stop, or that is killed, deletes its working folder and stops
 
 #### Without a network
 
-`--no-sync` turns the comparison off, for a machine with no network. The restore then exits `3`, because no repository was checked. Run it again with `--force` and without `--no-sync` when the machine is online, before you start the node or write in a repository.
+`--no-sync` turns the comparison off, for a machine with no network. When the archive has repositories, the restore then exits `3`, because none of them was checked. Run it again with `--force` and without `--no-sync` when the machine is online, before you start the node or write in a repository.
 
 `--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one. An archive with its policies only in `policies.json`, such as one from Grove, is restored this way without the flag.
 
@@ -505,6 +518,13 @@ There is one timer per user, and it backs up one home. `schedule` asks before it
 
 It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep a hand edit to a unit, delete the two marker lines at the top of it; the `env` file has no such escape and is rewritten in full by every run. The package ships the same units under `/usr/lib/systemd/user`, disabled, for anyone who would rather wire it up themselves.
 
+`schedule` does not save `RAD_BACKUP_TEMP_DIR`, and a line you add to `env` is lost on its next run. To set it for the timer, run `systemctl --user edit rad-backup.service` and add these lines. Use a folder that exists and is not inside `/tmp` or `/var/tmp`, because the packaged unit does not see those. Working files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick.
+
+```ini
+[Service]
+Environment="RAD_BACKUP_TEMP_DIR=<folder>"
+```
+
 Or with cron, if you prefer:
 
 ```sh
@@ -558,7 +578,7 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
-| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, the staging copy a restore is checked in, and the network's copies a restore compares it with. Defaults to beside the Radicle home, on a disk that already holds your key. |
+| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, the staging copy a restore is checked in, and the network's copies a restore compares it with. Defaults to beside the Radicle home, on a disk that already holds your key. `schedule` does not save it, so [set it for a timer yourself](#running-it-on-a-schedule). |
 | `RAD_BACKUP_MOUNT` | The mount point of the backup disk. `schedule` sets it. A run into `RAD_BACKUP_DIR` stops when nothing is mounted there. |
 | `XDG_STATE_HOME` | Where this tool remembers what it last wrote. Holds no secrets. |
 
@@ -573,7 +593,7 @@ Unattended-Upgrade::Allowed-Origins {
 
 ```toml
 [dependencies]
-radicle-backup = { version = "0.6", default-features = false }
+radicle-backup = { version = "0.7", default-features = false }
 ```
 
 Without default features it has no command line, no SQLite and no file system access, so it builds for `wasm32-unknown-unknown`. A wasm build needs two things from you. One is a randomness source for `getrandom` 0.4. In a browser, depend on it with its `wasm_js` feature. Elsewhere, register a custom source. The other is a clang that targets wasm32 and an `llvm-ar`, for zstd's C. If the defaults cannot do it, name them in `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. `ARCHIVE-FORMAT.md` is the specification, and [`tests/fixtures`](tests/fixtures/README.md) holds sample archives to test another implementation against.

@@ -6,8 +6,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Upgrading
 
-- With the backup disk mounted, run `rad backup schedule` again with your options, so that a run while that disk is not mounted fails.
-- A backup's working files are now beside the Radicle home. If that disk has little room or cannot be written to, set `RAD_BACKUP_TEMP_DIR` before you upgrade a timer.
+- If your timer writes to a disk of its own, mount that disk and run `rad backup schedule` again with the same options. A run then fails when the disk is not mounted. If you wrote or edited `~/.config/rad-backup/env` yourself, add `RAD_BACKUP_MOUNT=<mount point>` to it instead, because `schedule` replaces that file.
+- If your `config.json` names no node, as a new one from `rad` 1.10.3 or later does, add your seeds to `preferredSeeds` and take a new backup. `restore` asks only the nodes in the archive's config.
+- If cron or a timer runs `backup --stop-node` and your key has a passphrase, set `RAD_PASSPHRASE` for that job. Without it, the run now stops before any backup.
+- A backup's working files are now beside the Radicle home. If that disk has little room or cannot be written to, set `RAD_BACKUP_TEMP_DIR` to a folder on another disk. Its files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick. `schedule` does not save it, so for a timer run `systemctl --user edit rad-backup.service` and add `Environment="RAD_BACKUP_TEMP_DIR=<folder>"` under `[Service]`.
+- If a script runs `restore`, set `RAD_PASSPHRASE` when the key has a passphrase. `restore` now also exits `3` when it could not check a repository, which includes every private repository you shared with nobody, and `--no-sync` exits `3` when the archive has repositories. In `--json`, `aheadOfAStaleRecord` and the `standingId` `ahead-of-a-stale-record` are gone (read `ahead`), and `newer-copy-restored` is a new `standingId`.
 
 ### Added
 
@@ -17,12 +20,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `restore` now gets your work from the network before it writes to your home, and installs the network's copy of a repository when that one is newer ([details](./README.md#diverged-history-and-what-this-does-about-it)). It used to install the archive's copy and warn afterwards, and starting the node on that copy could split your history for good.
 - `restore` now exits `0` only when every node it had to ask gave an answer about every repository. Otherwise it exits `3`, names the repository and any node that gave no answer about it when others did, and does not tell you to start the node. It used to say that no other node reported work missing from the archive, even with no node reachable.
-- `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. It lists the other nodes that announce your repositories, and exits `3` when yours handed over only older copies, or none while another node announces the repository.
+- `restore` asks only the nodes your config names, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen. It lists the other nodes that announce your repositories. It exits `3` when your config names no node it may ask about a repository, or when your nodes handed over only older copies, or none while another node announces the repository.
 - `restore` and `backup` now open their closing report with `!` or `✗` when they exit `3`. They used to open with `✓`.
 - `restore` now prints one line per repository with what the network answered, then groups them by what you have to do. For those left unchecked it says not to start the node yet, quotes what `rad` said and prints the command that checks them ([details](./README.md#checking-a-repository-yourself)). It used to end by telling you to start the node.
-- `restore` asks about a private repository only the nodes that are its delegates or on its allow list, and exits `3` when your config names none.
-- `restore --no-sync` now exits `3`, because it checks nothing. It used to exit `0`.
-- `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
+- `restore --no-sync` now exits `3` when the archive has repositories, because it checks none of them. It used to exit `0`.
+- `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in the home's `kept-by-restore` folder. It used to overwrite the newer work.
 - `restore --force` now keeps the home's `config.json` and policies in `kept-by-restore` when the archive's differ. It used to overwrite them.
 - `restore --force` now leaves the key in the home as it is, with its passphrase, when the archive has the same key. It used to replace it with the archive's.
 - `restore` now refuses, with exit code `4`, when `keys/radicle` is a link to a file that is not there, such as one on a detached disk. It used to replace the link with the archive's key.
@@ -30,10 +32,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore` now asks for the passphrase of the Radicle key in the archive, because the comparison needs the key. After three wrong tries it stops before it installs anything. It also stops, with exit code `4`, when `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, such as under cron.
 - `restore` compares with the network only with `rad` 1.8.0 or newer. With an older one it installs the archive's copies, lists every repository for you to check and exits `3`.
 - `restore` can now wait up to two minutes for a node that still counts your last connection.
-- `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept`, `settingsKept`, `policiesNotRestored` and, for each repository, `noAnswerFrom` and `notAsked`.
+- `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept`, `settingsKept`, `policiesNotRestored` and, for each repository, `noAnswerFrom` and `notAsked`. `newer-copy-restored` is a new `standingId`.
 - `verify --deep` now restores every archived repository into a temporary folder. It used to pass an archive with a repository that git refuses to restore.
 - `restore.sh` and the steps in `RESTORE.md` now refuse a home that has repositories, a node database or a config. They used to look only for a key, and took newer work back to the day of the archive.
-- `diff` now also exits `3` when the last archive is gone, has another size than when it was written, or lacks a repository it should have or a private one. It used to exit `0`, so `rad-backup diff || rad-backup` took no new backup.
+- `diff` now also exits `3` when the last archive is gone, has another size than when it was written, or lacks a repository it should have or a private one. It used to exit `0`, so `rad-backup diff || rad-backup` took no new backup. `diff --json` names the private ones in `privateRepositoriesNotArchived`.
 - `schedule` now refuses a file name for `--output`, a passphrase file it cannot read and a recipient that is not a valid key, and it creates a missing folder. It used to install a timer whose every run failed, or replaced the archive before it.
 - `schedule` now asks before it switches the timer to another home.
 - `backup --stop-node` now exits `3` when the node did not start again, and prints the command that starts it. It used to exit `0`.
@@ -48,7 +50,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Removed
 
-- `restore --json` no longer has `aheadOfAStaleRecord`. Such a repository is now in `ahead`.
+- `restore --json` no longer has `aheadOfAStaleRecord` or the `standingId` `ahead-of-a-stale-record`. Such a repository is now in `ahead`, with the `standingId` `ahead`.
 
 ### Fixed
 
@@ -66,13 +68,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - `backup` and `doctor` now count a private repository as held elsewhere only when another node was seen holding it. They used to count a peer you allowed that never fetched it.
 - `restore` no longer warns that another node has work missing from your copy when that node only has what the restore itself just signed.
 - `restore` now rebuilds the lists of issues and patches with the passphrase you typed, and says to run `rad auth` when it has none. It used to print a retry command that failed the same way.
-- `restore` now stops when the home filled up while it ran, for example from a second restore. It used to write over it.
+- `restore` now stops when something else wrote to the home while it ran, for example a second restore. It used to write over it.
 - `restore` now compares with the network when your key has no passphrase and `RAD_PASSPHRASE` is set. The node it starts for that used to die, so nothing was compared.
 - `backup --stop-node` now starts the node again when your key has no passphrase and `RAD_PASSPHRASE` is set. The node used to stay down unless a service started it.
 - `restore` without git now says to run it again with `--force`. The command it used to give was refused.
 - An empty `RAD_PASSPHRASE` now counts as not set, as it does for `rad`. `paper --words` and `restore --words` used to refuse it.
 - `backup` no longer tells you to pass `--repos private` for a repository that it tried to save and could not.
-- `restore` now names every repository it could not compare. It used to name five and count the rest.
 - `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
 - `--quiet` now keeps the names under a warning of `diff`, and the line that says what to do under one of `backup` or `schedule`.
 - Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`, and so are most invisible ones and those that turn the direction of text. They used to reach the terminal, which obeys them. A name is always on one line.
