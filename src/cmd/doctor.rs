@@ -346,7 +346,6 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
     let newest = crate::archives::newest(&directory, &node_id)?;
 
     let commands = Commands::from_env(ctx);
-    let is_restored = record.is_some_and(|record| record.restored.is_some());
     let mut checks = vec![check_key_protection(&secret, &home.secret_key())];
     checks.push(
         match resized(record, newest.as_ref(), &commands) {
@@ -382,7 +381,6 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
         check_sole_delegate(
             &inventory,
             newest.is_some() || record.is_some_and(|record| record.restored.is_none()),
-            is_restored,
             &commands,
         )
         .qualified_by_unread(unread, &commands),
@@ -395,7 +393,6 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
                 routing_unreadable,
                 db::saw_schema_drift_in(&home.node_db(), "routing table"),
             ),
-            is_restored,
             &commands,
         )
         .qualified_by_unread(unread, &commands),
@@ -417,7 +414,6 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
                 // the routing table first, and drift there says nothing about this table
                 db::saw_schema_drift_in(&home.node_db(), "sync status table"),
             ),
-            is_restored,
             &commands,
         )
         .qualified_by_unread(unread, &commands),
@@ -1036,12 +1032,7 @@ fn check_private_coverage(
 /// `key_is_archived` is whether an archive of the key is known, found on disk or recorded as
 /// written. A restore's record does not count, because its source may be gone. Age does not
 /// matter, because an old archive holds the same key.
-fn check_sole_delegate(
-    inventory: &Inventory,
-    key_is_archived: bool,
-    is_restored: bool,
-    commands: &Commands,
-) -> Check {
+fn check_sole_delegate(inventory: &Inventory, key_is_archived: bool, commands: &Commands) -> Check {
     let sole: Vec<_> = inventory
         .solely_delegated()
         .map(|repo| repo.display_name())
@@ -1083,14 +1074,12 @@ fn check_sole_delegate(
         Verdict::Pass,
         format!("you are the only delegate of {count}: {names}"),
     )
-    .with_remedy(match is_restored {
-        // Adding one writes to the repository, which a restore may have listed to check first
-        true => "if you lose your key, your backup brings it back".to_string(),
-        false => format!(
-            "if you lose your key, your backup brings it back. To add a second delegate: {}",
-            commands.rad("id update --repo <rid> --delegate <did>")
-        ),
-    })
+    // Adding one writes to the repository
+    .with_remedy(format!(
+        "if you lose your key, your backup brings it back. To add a second delegate, \
+         {AFTER_A_RESTORES_CHECK}: {}",
+        commands.rad("id update --repo <rid> --delegate <did>")
+    ))
 }
 
 /// Reads a database that must not end the report, warning when the read fails.
@@ -1132,27 +1121,19 @@ impl NothingCameBack {
     }
 }
 
-/// A remedy that puts a node on the network. After a restore it waits for the check that restore
-/// may have asked for, because a node that signs on an older copy splits the user's history.
-fn checked_first(is_restored: bool, remedy: String) -> String {
-    match is_restored {
-        true => format!(
-            "if your last restore listed repositories to check, check them first. Then {remedy}"
-        ),
-        false => remedy,
-    }
-}
+/// What a remedy that signs or announces waits for, said to everyone.
+///
+/// Nothing on disk tells whether a restore's check is still owed. A backup writes a new record, a
+/// restore under `sudo` or by `restore.sh` leaves none, and nothing sees a check the user did
+/// alone. A node that signs on an older copy splits the user's history. Revisit when a check
+/// leaves a trace.
+const AFTER_A_RESTORES_CHECK: &str = "after any check your last restore asked for";
 
 /// The remedy for a table that came back empty, by why it did.
 ///
 /// `then` completes the advice to start a node that has not run. A running node whose schema
 /// this build cannot read also comes back empty, and is never told to start.
-fn empty_because(
-    nothing_came_back: &NothingCameBack,
-    is_restored: bool,
-    commands: &Commands,
-    then: &str,
-) -> String {
+fn empty_because(nothing_came_back: &NothingCameBack, commands: &Commands, then: &str) -> String {
     match nothing_came_back {
         NothingCameBack::Unreadable(why) => why.clone(),
         NothingCameBack::SchemaHasMovedOn => {
@@ -1162,9 +1143,10 @@ fn empty_because(
         }
         NothingCameBack::NodeHasNotRun => {
             let start = commands.rad("node start");
-            checked_first(
-                is_restored,
-                format!("start the node with `{start}` and {then}"),
+            // A home whose node never ran may be a restored one
+            format!(
+                "if this home was restored, first do any check the restore asked for. Then start \
+                 the node with `{start}` and {then}"
             )
         }
     }
@@ -1174,7 +1156,6 @@ fn check_replication(
     inventory: &Inventory,
     routing: &BTreeMap<String, u64>,
     nothing_came_back: &NothingCameBack,
-    is_restored: bool,
     commands: &Commands,
 ) -> Check {
     // The filter is `is_public`, because a record whose identity document was never read has
@@ -1201,7 +1182,6 @@ fn check_replication(
         };
         return Check::new(ID, Verdict::Unknown, found).with_remedy(empty_because(
             nothing_came_back,
-            is_restored,
             commands,
             "let it connect to other nodes",
         ));
@@ -1223,12 +1203,9 @@ fn check_replication(
             alone.join(", ")
         ),
     )
-    .with_remedy(checked_first(
-        is_restored,
-        format!(
-            "announce them with `{}`, or ask a seed to hold a copy",
-            commands.rad("sync --announce <rid>")
-        ),
+    .with_remedy(format!(
+        "announce them with `{}` {AFTER_A_RESTORES_CHECK}, or ask a seed to hold a copy",
+        commands.rad("sync --announce <rid>")
     ))
 }
 
@@ -1241,7 +1218,6 @@ fn check_sigrefs_propagation(
     synced_heads: &BTreeMap<String, BTreeSet<String>>,
     node_id: &str,
     nothing_came_back: &NothingCameBack,
-    is_restored: bool,
     commands: &Commands,
 ) -> Check {
     const ID: CheckId = CheckId::UnsharedWork;
@@ -1269,7 +1245,6 @@ fn check_sigrefs_propagation(
         };
         return Check::new(ID, Verdict::Unknown, found).with_remedy(empty_because(
             nothing_came_back,
-            is_restored,
             commands,
             &format!(
                 "run `{}` again once it has synced",
@@ -1305,12 +1280,10 @@ fn check_sigrefs_propagation(
             here_only.join(", ")
         ),
     )
-    .with_remedy(checked_first(
-        is_restored,
-        format!(
-            "announce them with `{}`. Keep your backups until another node has them",
-            commands.rad("sync --announce <rid>")
-        ),
+    .with_remedy(format!(
+        "announce them with `{}` {AFTER_A_RESTORES_CHECK}. Keep your backups until another node \
+         has them",
+        commands.rad("sync --announce <rid>")
     ))
 }
 
@@ -2049,14 +2022,14 @@ mod tests {
         repo.delegates = vec![ME.to_string()];
         let inventory = holding(vec![repo]);
 
-        let unarchived = check_sole_delegate(&inventory, false, false, &Commands::default());
+        let unarchived = check_sole_delegate(&inventory, false, &Commands::default());
         assert_eq!(unarchived.verdict, Verdict::Warn, "{}", unarchived.detail);
         assert!(
             unarchived.remedy.is_some(),
             "a warning with no way out is a nag"
         );
 
-        let archived = check_sole_delegate(&inventory, true, false, &Commands::default());
+        let archived = check_sole_delegate(&inventory, true, &Commands::default());
         assert_eq!(archived.verdict, Verdict::Pass, "{}", archived.detail);
     }
 
@@ -2081,7 +2054,6 @@ mod tests {
             &synced,
             ME,
             &NothingCameBack::NodeHasNotRun,
-            false,
             &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Warn);
@@ -2104,7 +2076,6 @@ mod tests {
             &synced,
             ME,
             &NothingCameBack::NodeHasNotRun,
-            false,
             &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
@@ -2124,7 +2095,6 @@ mod tests {
             &synced,
             ME,
             &NothingCameBack::NodeHasNotRun,
-            false,
             &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
@@ -2138,7 +2108,6 @@ mod tests {
             &BTreeMap::new(),
             ME,
             &NothingCameBack::NodeHasNotRun,
-            false,
             &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
@@ -2149,7 +2118,7 @@ mod tests {
     /// Starting a node or announcing on an older copy splits the user's history, and a command
     /// without the home acts on another one.
     #[test]
-    fn a_remedy_after_a_restore_puts_the_check_first_and_names_the_home() {
+    fn a_remedy_that_signs_waits_for_the_check_of_a_restore_and_names_the_home() {
         let inventory = holding(vec![public_repo_signed_at("rad:zone", "aaa")]);
         let commands = Commands {
             chosen_home: Some("/other home".into()),
@@ -2159,15 +2128,12 @@ mod tests {
         let heads = BTreeMap::from([("rad:zone".to_string(), BTreeSet::from(["b".to_string()]))]);
         for routing in [BTreeMap::new(), elsewhere] {
             let checks = [
-                check_replication(&inventory, &routing, &not_run, true, &commands),
-                check_sigrefs_propagation(&inventory, &heads, ME, &not_run, true, &commands),
+                check_replication(&inventory, &routing, &not_run, &commands),
+                check_sigrefs_propagation(&inventory, &heads, ME, &not_run, &commands),
             ];
             for check in checks {
                 let remedy = check.remedy.expect("it has one");
-                assert!(
-                    remedy.starts_with("if your last restore listed"),
-                    "{remedy}"
-                );
+                assert!(remedy.contains("restore asked for"), "{remedy}");
                 assert!(remedy.contains(&commands.rad("")), "{remedy}");
             }
         }
@@ -2183,7 +2149,6 @@ mod tests {
             &BTreeMap::new(),
             ME,
             &NothingCameBack::SchemaHasMovedOn,
-            false,
             &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
@@ -2194,7 +2159,6 @@ mod tests {
             &inventory,
             &BTreeMap::new(),
             &NothingCameBack::SchemaHasMovedOn,
-            false,
             &Commands::default(),
         );
         let remedy = check.remedy.expect("an unknown says what would answer it");

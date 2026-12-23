@@ -39,7 +39,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `backup` now names the repositories it could not save and quotes the reason, below the path of the archive. It used to print them between its other messages.
 - `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure still quotes the reason, and `-v` prints every message.
 - `restore` now lists each policy it could not restore as the command that restores it.
-- After a restore, `doctor` now says to check the repositories it listed before you start the node or announce anything.
+- `doctor` now says to do any check your last restore asked for before you start the node, announce a repository or add a delegate.
 - Every printed `rad` command that acts on a home now names it when you chose one with `--home` or `RAD_HOME`. Some acted on the default home.
 - `doctor` now opens its summary with the mark of the worst result. The summary used to have no mark.
 - `verify` now says that an archive is intact, and names the repositories that are missing from it, in `repositoriesMissing` with `--json`. It used to say that such an archive is complete.

@@ -392,11 +392,11 @@ recovery check of /home/alice/.radicle
 ✗ private repositories: 1 of 3 is in no archive and on no other node
   --> rad backup --repos private
 ✓ sole delegate: you are the only delegate of 4 repositories: example-app, example-tool, example-docs, example-site
-  --> if you lose your key, your backup brings it back. To add a second delegate: rad id update --repo <rid> --delegate <did>
+  --> if you lose your key, your backup brings it back. To add a second delegate, after any check your last restore asked for: rad id update --repo <rid> --delegate <did>
 ✓ public repositories: every one is held by at least one other node
 ✓ key copies: the last thing rad-backup recorded on this machine was a backup, not a restore
 ! sync status: your latest changes to 1 repository have reached no other node: example-app
-  --> announce them with `rad sync --announce <rid>`. Keep your backups until another node has them
+  --> announce them with `rad sync --announce <rid>` after any check your last restore asked for. Keep your backups until another node has them
 
 ✗ 7 passed, 1 warning, 1 failed
   each ✗ is a way to lose your identity or your data. The line under it is the fix.
