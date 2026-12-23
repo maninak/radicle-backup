@@ -487,33 +487,53 @@ impl Drop for Scratch {
     }
 }
 
-/// The home that a printed command has to name, because `--home` or `RAD_HOME` chose it. In a
-/// shell without that variable the command would work on the default home.
-fn chosen_home_from_env(ctx: &Ctx) -> Option<&std::path::Path> {
-    let is_chosen = ctx.global.home.is_some() || std::env::var_os("RAD_HOME").is_some();
-    is_chosen.then(|| ctx.home.path())
+/// The commands a message prints for the user to run.
+///
+/// One names the home when `--home` or `RAD_HOME` chose it, because in a shell without that
+/// variable it would work on the default home.
+#[derive(Default)]
+pub struct Commands {
+    chosen_home: Option<PathBuf>,
 }
 
-/// A `rad` command to print, naming a home that `--home` or `RAD_HOME` chose.
+impl Commands {
+    pub fn from_env(ctx: &Ctx) -> Self {
+        let is_chosen = ctx.global.home.is_some() || std::env::var_os("RAD_HOME").is_some();
+        Self {
+            chosen_home: is_chosen.then(|| ctx.home.path().to_path_buf()),
+        }
+    }
+
+    pub fn rad(&self, rest: &str) -> String {
+        match &self.chosen_home {
+            Some(home) => format!(
+                "RAD_HOME={} rad {rest}",
+                crate::term::shell_quoted(&home.display().to_string())
+            ),
+            None => format!("rad {rest}"),
+        }
+    }
+
+    /// A command of this program. A plain backup is the empty `rest`.
+    pub fn rad_backup(&self, rest: &str) -> String {
+        let command = format!("rad backup {rest}");
+        let command = command.trim_end();
+        match &self.chosen_home {
+            Some(home) => format!(
+                "{command} --home {}",
+                crate::term::shell_word(&home.display().to_string())
+            ),
+            None => command.to_string(),
+        }
+    }
+}
+
 pub fn rad_command(ctx: &Ctx, rest: &str) -> String {
-    match chosen_home_from_env(ctx) {
-        Some(home) => format!(
-            "RAD_HOME={} rad {rest}",
-            crate::term::shell_quoted(&home.display().to_string())
-        ),
-        None => format!("rad {rest}"),
-    }
+    Commands::from_env(ctx).rad(rest)
 }
 
-/// A command of this program to print, naming a home that `--home` or `RAD_HOME` chose.
 pub fn rad_backup_command(ctx: &Ctx, rest: &str) -> String {
-    match chosen_home_from_env(ctx) {
-        Some(home) => format!(
-            "rad backup {rest} --home {}",
-            crate::term::shell_word(&home.display().to_string())
-        ),
-        None => format!("rad backup {rest}"),
-    }
+    Commands::from_env(ctx).rad_backup(rest)
 }
 
 /// Refuses a retention of zero, wherever it was spelled.

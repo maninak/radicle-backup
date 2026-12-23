@@ -183,6 +183,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         &now,
         &encryption,
         std::io::stdout().is_terminal(),
+        &crate::cmd::Commands::from_env(ctx),
     )?;
 
     let scratch = working_files(ctx.global.temp_dir.as_deref(), purpose, home.path())?;

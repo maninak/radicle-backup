@@ -23,11 +23,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore` asks about a private repository only the nodes that are its delegates or on its allow list, and exits `3` when your config names none.
 - `restore --no-sync` now exits `3`, because it checks nothing. It used to exit `0`.
 - `restore --force` now keeps a repository in the home that has newer work than the archive, yours or a peer's, and saves what the installed copy lacks in `kept-by-restore`. It used to overwrite the newer work.
+- `restore --force` now keeps the home's `config.json` and policies in `kept-by-restore` when the archive's differ. It used to overwrite them.
 - `restore` now lists the repositories you seed that are not in the restored home, and says how to get your own work back in them.
 - `restore` now asks for the passphrase of the Radicle key in the archive, because the comparison needs the key. After three wrong tries it stops before it installs anything. It also stops, with exit code `4`, when `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at, such as under cron.
 - `restore` compares with the network only with `rad` 1.8.0 or newer. With an older one it installs the archive's copies, lists every repository for you to check and exits `3`.
 - `restore` can now wait up to two minutes for a node that still counts your last connection.
-- `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept` and, for each repository, `noAnswerFrom` and `notAsked`.
+- `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept`, `settingsKept`, `policiesNotRestored` and, for each repository, `noAnswerFrom` and `notAsked`.
 - `verify --deep` now restores every archived repository into a temporary folder. It used to pass an archive with a repository that git refuses to restore.
 - `restore.sh` and the steps in `RESTORE.md` now refuse a home that has repositories, a node database or a config. They used to look only for a key, and took newer work back to the day of the archive.
 - `diff` now also exits `3` when the last archive is gone, has another size than when it was written, or lacks a repository it should have or a private one. It used to exit `0`, so `rad-backup diff || rad-backup` took no new backup.
@@ -36,8 +37,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `backup --stop-node` now exits `3` when the node did not start again, and prints the command that starts it. It used to exit `0`.
 - `backup --stop-node` now refuses, with exit code `4`, when your key has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at. It used to stop the node, which then stayed down unless a service started it.
 - `backup` now names the repositories it could not save and quotes the reason, below the path of the archive. It used to print them between its other messages.
-- `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure quotes the reason, and `-v` shows every message when nodes failed for different reasons.
+- `backup`, `restore` and `schedule` no longer print the messages of `rad` and `systemctl` between their own. A failure still quotes the reason, and `-v` prints every message.
 - `restore` now lists each policy it could not restore as the command that restores it.
+- After a restore, `doctor` now says to check the repositories it listed before you start the node or announce anything.
+- Every printed `rad` command that acts on a home now names it when you chose one with `--home` or `RAD_HOME`. Some acted on the default home.
 - `doctor` now opens its summary with the mark of the worst result. The summary used to have no mark.
 - `verify` now says that an archive is intact, and names the repositories that are missing from it, in `repositoriesMissing` with `--json`. It used to say that such an archive is complete.
 
@@ -70,7 +73,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore` now names every repository it could not compare. It used to name five and count the rest.
 - `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
 - `--quiet` now keeps the names under a warning of `diff`, and the line that says what to do under one of `backup` or `schedule`.
-- Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`. They used to reach the terminal, which obeys them.
+- Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`, and so are most invisible ones and those that turn the direction of text. They used to reach the terminal, which obeys them. A name is always on one line.
+- On Windows, a path in a printed command is now quoted so that cmd.exe and PowerShell both take it.
 - `restore` now brings back policies from an archive that has them only in `policies.json`, such as one from Grove. It used to leave them out without a word.
 - `restore --replay-policies` into a new home no longer reports policies as refused when they were restored.
 - `restore --force --replay-policies` no longer deletes the policies a home already has when the archive has none to replay.

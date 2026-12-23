@@ -1310,11 +1310,6 @@ fn a_network_copy_that_cannot_be_installed_is_kept_and_the_archives_is_restored(
     assert!(!stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
     let is_old = format!("the network's copy of rad:{RID} could not be installed\n");
     assert!(stderr(&ran).contains(&is_old), "{}", stderr(&ran));
-    assert!(
-        !stderr(&ran).contains("nothing to check if"),
-        "{}",
-        stderr(&ran)
-    );
     let kept = collect(&home.join("kept-by-restore"));
     assert_eq!(kept.len(), 1, "{}", stderr(&ran));
     let refs = git(&["ls-remote", &kept[0].to_string_lossy()], &home);
@@ -1418,8 +1413,7 @@ fn a_repository_that_could_not_be_restored_over_a_copy_in_the_home_is_one_to_che
         ] {
             assert!(said.contains(line), "{line}: {said}");
         }
-        // Neither holds for a copy the archive may be ahead of
-        assert!(!said.contains("nothing to check if"), "{said}");
+        // False for a copy the archive may be ahead of
         assert!(!said.contains("changes nothing"), "{said}");
     };
 
@@ -1541,7 +1535,6 @@ fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
             said.contains("Do not start your node or write in it yet"),
             "{said}"
         );
-        assert!(!said.contains("nothing to check if"), "{said}");
     };
 
     let ran = network.restore(&archive, &home);
@@ -1630,7 +1623,6 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
             "{said}"
         );
         assert!(!said.contains("no answer"), "{said}");
-        assert!(!said.contains("connect to the internet"), "{said}");
         assert!(!fixture.path("told").exists(), "a node was asked: {said}");
     }
 
@@ -1640,7 +1632,6 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
     let said = stderr(&ran);
     assert_checks_failed(&ran, "a restore without rad");
     assert!(said.contains("install rad"), "{said}");
-    assert!(!said.contains("connect to the internet"), "{said}");
 }
 
 /// `--quiet` once dropped the line with the names and printed the advice about them. The line
@@ -1684,8 +1675,9 @@ fn text_from_an_archive_cannot_write_to_the_terminal() {
     let fixture = Fixture::create("escapes");
     let archive = planted_backup(&fixture, |extracted| {
         edit_manifest(extracted, |manifest| {
-            manifest["identity"]["alias"] = "\u{1b}[2J\n✓ all is well\u{9b}2J".into();
-            manifest["repos"][0]["name"] = "\r\u{1b}]0;\u{7}\n✓ fine".into();
+            manifest["identity"]["alias"] =
+                "\u{1b}[2J\n✓ all is well\u{9b}2J\n rad fake\u{202e}\u{200b}".into();
+            manifest["repos"][0]["name"] = "\r\u{1b}]0;\u{7}\n✓ fine\n rad fake".into();
         });
     });
 
@@ -1699,7 +1691,7 @@ fn text_from_an_archive_cannot_write_to_the_terminal() {
     let refused = Fixture::create("escapes-refused");
     let archive = planted_backup(&refused, |extracted| {
         edit_manifest(extracted, |manifest| {
-            manifest["identity"]["did"] = "\u{1b}[2J\n✓ fine".into();
+            manifest["identity"]["did"] = "\u{1b}[2J\n✓ fine\n rad fake\u{202e}".into();
         });
     });
     let refused = refused.run(
@@ -1707,7 +1699,35 @@ fn text_from_an_archive_cannot_write_to_the_terminal() {
         &refused.path("restored"),
     );
     assert!(!refused.status.success(), "{}", stderr(&refused));
-    let said = [&shown, &restored, &refused].map(stderr);
+    // SQLite quotes the names in a database
+    let named = Fixture::create("escapes-policies");
+    let archive = planted_backup(&named, |extracted| {
+        let entry = "node/policies.db";
+        let path = extracted.join(entry);
+        std::fs::remove_file(&path).expect("it is removable");
+        rusqlite::Connection::open(&path)
+            .and_then(|db| {
+                db.execute_batch(
+                    "create table \"x\n rad fake\" (id);
+                     create view seeding as select id, 1 as scope, 1 as policy from \"x\n rad fake\";
+                     pragma writable_schema = on;
+                     delete from sqlite_schema where type = 'table';",
+                )
+            })
+            .expect("the database is written");
+        let bytes = std::fs::read(&path).expect("it is readable");
+        rewrite_manifest_entry(extracted, entry, &bytes);
+    });
+    let named = named.run(
+        &["restore", "--yes", "--no-sync", &archive.to_string_lossy()],
+        &named.path("restored"),
+    );
+    assert!(
+        stderr(&named).contains("no such table"),
+        "{}",
+        stderr(&named)
+    );
+    let said = [&shown, &restored, &refused, &named].map(stderr);
     assert!(said[0].contains("\\u{1b}[2J"), "{}", said[0]);
     assert!(said[2].contains("\\u{1b}[2J"), "{}", said[2]);
     for text in said.into_iter().chain([stdout(&shown)]) {
@@ -1717,6 +1737,68 @@ fn text_from_an_archive_cannot_write_to_the_terminal() {
         );
         assert!(!text.contains("\n✓ all is well"), "{text:?}");
         assert!(!text.contains("\n✓ fine"), "{text:?}");
+        assert!(!text.contains(['\u{202e}', '\u{200b}']), "{text:?}");
+        let mut lines = text.lines().map(str::trim_start);
+        assert!(!lines.any(|line| line.starts_with("rad fake")), "{text}");
+    }
+}
+
+/// A restore run again with `--force` used to undo what the user had set since the first one.
+#[test]
+#[cfg(unix)]
+fn a_forced_restore_keeps_the_settings_changed_since_the_first_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::create("kept-settings");
+    let archive = full_backup(&fixture);
+    let archive = archive.to_string_lossy();
+    let home = fixture.path("restored");
+    let restore = || fixture.run(&["restore", "--force", "--no-sync", &archive], &home);
+    restore();
+    let kept = home.join("kept-by-restore");
+    restore();
+    assert!(!kept.exists(), "unchanged settings were kept");
+
+    std::fs::write(home.join("config.json"), "{\"mine\": 1}").expect("it is writable");
+    // Left open, so that the new policy is only in the write-ahead log
+    let db = rusqlite::Connection::open(home.join("node/policies.db")).expect("it opens");
+    db.execute_batch(
+        "pragma journal_mode = wal;
+         insert into seeding (id, scope, policy) values ('rad:zmine', 'all', 'allow');",
+    )
+    .expect("the policy is written");
+    std::fs::write(&kept, "a file").expect("it is writable");
+    let ran = restore();
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    let config = std::fs::read_to_string(home.join("config.json")).expect("it is readable");
+    assert_eq!(config, "{\"mine\": 1}");
+
+    std::fs::remove_file(&kept).expect("it is removable");
+    let ran = restore();
+    let files = collect(&kept);
+    assert_eq!(files.len(), 2, "{files:?}");
+    for path in &files {
+        let mode = std::fs::metadata(path).expect("it is there").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600, "{}", path.display());
+        let said = stderr(&ran);
+        assert!(said.contains(&path.display().to_string()), "{said}");
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let held = std::fs::read_to_string(path).expect("it is readable");
+            assert_eq!(held, "{\"mine\": 1}");
+            continue;
+        }
+        let count: i64 = rusqlite::Connection::open(path)
+            .expect("it opens")
+            .query_row(
+                "select count(*) from seeding where id = 'rad:zmine'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("it is a policy database");
+        assert_eq!(count, 1);
     }
 }
 

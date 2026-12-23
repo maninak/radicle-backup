@@ -1,10 +1,11 @@
 //! Restores a home by unpacking into staging and installing only what checks out.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cli::{self, Restore};
-use crate::cmd::{Ctx, Scratch};
+use crate::cmd::{Ctx, Scratch, rad_command};
 use crate::container::Reader;
 use crate::crypt;
 use crate::db::Policies;
@@ -180,8 +181,11 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
                 ),
                 None => Error::refused(
                     format!("the node for {} is running", home.path().display()),
-                    "run `rad node stop`, then restore again\n\
-                     a running node can damage your Radicle data during a restore",
+                    format!(
+                        "run `{}`, then restore again\n\
+                         a running node can damage your Radicle data during a restore",
+                        rad_command(ctx, "node stop")
+                    ),
                 ),
             },
         });
@@ -267,8 +271,10 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
             "if another restore is running, let it finish. Otherwise restore into a different --home",
         ));
     }
-    install(ctx, &staging, &settled, policies)?;
-    let restored = restore_repositories(ctx, &manifest, &settled, &plans)?;
+    let listed = archived_policies.as_ref().ok().and_then(Option::as_ref);
+    let settings_kept = install(ctx, &staging, &settled, policies, listed)?;
+    let mut restored = restore_repositories(ctx, &manifest, &settled, &plans)?;
+    restored.settings_kept = settings_kept;
     // Recorded at once, so a run stopped after this still leaves the record of a home that is
     // already restored
     remember(ctx, &manifest, &restored.repos, archive, encrypted);
@@ -336,8 +342,7 @@ fn say_how_to_start(ctx: &Ctx, first: Vec<Step>) {
         true => "to start your node, run:",
         false => "then, to start your node, run:",
     });
-    ctx.term
-        .command(&crate::cmd::rad_command(ctx, "node start"));
+    ctx.term.command(&rad_command(ctx, "node start"));
 }
 
 /// Clears what killed runs left, and refuses while a node from one still runs with the key.
@@ -445,7 +450,10 @@ fn prove_identity(staging: &Path, manifest: &Manifest) -> Result<()> {
 fn describes_this_key(did: &str, claimed_did: &str, claimed_node_id: &str) -> Result<()> {
     if did != claimed_did {
         return Err(Error::refused(
-            format!("the key in the archive is {did}, but the archive's record says {claimed_did}"),
+            format!(
+                "the key in the archive is {did}, but the archive's record says {}",
+                term::visible(claimed_did)
+            ),
             "this archive is inconsistent; do not install it",
         ));
     }
@@ -453,7 +461,8 @@ fn describes_this_key(did: &str, claimed_did: &str, claimed_node_id: &str) -> Re
         return Err(Error::refused(
             format!(
                 "the key in the archive is {did}, but the archive's record names its node \
-                 {claimed_node_id}"
+                 {}",
+                term::visible(claimed_node_id)
             ),
             "this archive is inconsistent; do not install it",
         ));
@@ -598,8 +607,15 @@ enum PolicySource {
     Home,
 }
 
-/// Moves the identity, the config and the databases into place.
-fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySource) -> Result<()> {
+/// Moves the identity, the config and the databases into place, and returns the files it kept of
+/// those it replaced. `listed` is what the archive's `policies.json` holds.
+fn install(
+    ctx: &Ctx,
+    staging: &Path,
+    settled: &[Settled],
+    policies: PolicySource,
+    listed: Option<&Policies>,
+) -> Result<Vec<PathBuf>> {
     let home = &ctx.home;
     // Asked again after the unpack, which takes long enough for a node to start. A node
     // writing to the home while its databases are copied over corrupts both.
@@ -631,7 +647,10 @@ fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySourc
                         "the node for {} started while the archive was unpacking",
                         home.path().display()
                     ),
-                    "run `rad node stop` and restore again. Nothing has been written yet",
+                    format!(
+                        "run `{}` and restore again. Nothing has been written yet",
+                        rad_command(ctx, "node stop")
+                    ),
                 ),
             },
         });
@@ -640,6 +659,19 @@ fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySourc
         std::fs::create_dir_all(&directory).map_err(|e| Error::io(&directory, e))?;
     }
     set_dir_owner_only(home.path())?;
+    let kept = keep_settings(home, staging, policies, listed).map_err(|e| {
+        Error::refused(
+            format!(
+                "the settings already in {} could not be kept aside: {}. This restore installed \
+                 nothing",
+                home.path().display(),
+                e.one_line()
+            ),
+            "fix that and restore again, or restore into a different --home",
+        )
+    })?;
+
+    say_what_was_kept(&ctx.term, &kept);
 
     retire_any_displaced_key(ctx, staging)?;
     copy_secret(&staging.join("keys/radicle"), &home.secret_key())?;
@@ -668,7 +700,125 @@ fn install(ctx: &Ctx, staging: &Path, settled: &[Settled], policies: PolicySourc
         "installed the identity into {}",
         home.path().display()
     ));
+    Ok(kept)
+}
+
+/// Names the kept settings before they are replaced, so a run that stops later has named them.
+fn say_what_was_kept(term: &term::Term, kept: &[PathBuf]) {
+    if kept.is_empty() {
+        return;
+    }
+    term.warn(&format!(
+        "{} of this home differed from the archive's. The old {} kept here:",
+        term::count(kept.len(), "settings file", "settings files"),
+        match kept.len() {
+            1 => "one is",
+            _ => "ones are",
+        }
+    ));
+    for path in kept {
+        term.item(&path.display().to_string());
+    }
+}
+
+/// Copies the home's config and policies into [`KEPT_DIR`] where the restore puts others in their
+/// place, and returns the copies. The user may have changed them since an earlier restore.
+fn keep_settings(
+    home: &Home,
+    staging: &Path,
+    policies: PolicySource,
+    listed: Option<&Policies>,
+) -> Result<Vec<PathBuf>> {
+    let mut kept = Vec::new();
+    let read = |path: &Path| std::fs::read(path).map_err(|e| Error::io(path, e));
+    let (config, archived) = (home.config(), staging.join("config.json"));
+    if config.is_file() && archived.is_file() && read(&config)? != read(&archived)? {
+        let to = free_name_to_keep(home, "config", "json")?;
+        keep_file(&config, &to)?;
+        kept.push(to);
+    }
+
+    let (db, archived) = (home.policies_db(), staging.join("node/policies.db"));
+    let here = crate::db::read_policies(&db);
+    let is_same = |here: &Policies| match (policies, listed) {
+        (PolicySource::Home, _) => true,
+        (PolicySource::Copy, _) if archived.is_file() => {
+            crate::db::read_policies(&archived).is_ok_and(|archived| archived == *here)
+        }
+        (_, Some(listed)) => as_replayed(listed) == as_replayed(here),
+        (_, None) => true,
+    };
+    let is_kept = match &here {
+        Ok(here) => !here.is_empty() && !is_same(here),
+        // One that cannot be read may hold policies
+        Err(_) => policies != PolicySource::Home,
+    };
+    if is_kept {
+        let to = free_name_to_keep(home, "policies", "db")?;
+        keep_database(&db, &to)?;
+        kept.push(to);
+    }
+    Ok(kept)
+}
+
+/// `policies` without what a replay cannot store. `rad block` takes no scope and no alias.
+fn as_replayed(policies: &Policies) -> Policies {
+    let mut stored = policies.clone();
+    for row in &mut stored.seeding {
+        row.rid = prefixed_rid(&row.rid);
+        if row.policy == "block" {
+            row.scope.clear();
+        }
+    }
+    for row in &mut stored.following {
+        if row.policy == "block" {
+            row.alias = None;
+        }
+    }
+    stored.seeding.sort_by(|a, b| a.rid.cmp(&b.rid));
+    stored.following.sort_by(|a, b| a.nid.cmp(&b.nid));
+    stored
+}
+
+/// A name in [`KEPT_DIR`] that no file has, for a file of the home.
+fn free_name_to_keep(home: &Home, what: &str, extension: &str) -> Result<PathBuf> {
+    let directory = home.path().join(KEPT_DIR);
+    if !directory.is_dir() {
+        crate::perms::create_private_dir(&directory)?;
+    }
+    let now = compact_stamp();
+    let names = (1..).map(|n| match n {
+        1 => format!("{what}-from-home-{now}.{extension}"),
+        n => format!("{what}-from-home-{now}-{n}.{extension}"),
+    });
+    let mut free = names.map(|name| directory.join(name));
+    Ok(free
+        .find(|path| !path.exists())
+        .expect("the names never run out"))
+}
+
+/// Copies a database into one file, with what its write-ahead log holds. One that SQLite cannot
+/// read is copied as it is, with its journals beside it.
+fn keep_database(from: &Path, to: &Path) -> Result<()> {
+    drop(crate::perms::create_private_file(to)?);
+    if crate::db::snapshot(from, to).is_ok() {
+        return Ok(());
+    }
+    remove_sidecars(to)?;
+    keep_file(from, to)?;
+    for (journal, to) in sidecars(from).iter().zip(sidecars(to)) {
+        if journal.is_file() {
+            keep_file(journal, &to)?;
+        }
+    }
     Ok(())
+}
+
+/// Copies one file, and leaves no part of it behind when that fails.
+fn keep_file(from: &Path, to: &Path) -> Result<()> {
+    copy_one(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
 }
 
 /// Copies an archived database over the one at `to`, first removing the journals beside it.
@@ -686,9 +836,13 @@ fn install_database(from: &Path, to: &Path) -> Result<()> {
 /// `db`. heartwood keeps `node.db` in WAL mode by default and the other two databases in
 /// rollback-journal mode.
 fn remove_sidecars(db: &Path) -> Result<()> {
-    remove_if_present(&db.with_extension("db-journal"))?;
-    remove_if_present(&db.with_extension("db-wal"))?;
-    remove_if_present(&db.with_extension("db-shm"))
+    sidecars(db)
+        .iter()
+        .try_for_each(|path| remove_if_present(path))
+}
+
+fn sidecars(db: &Path) -> [PathBuf; 3] {
+    ["db-journal", "db-wal", "db-shm"].map(|extension| db.with_extension(extension))
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {
@@ -829,6 +983,11 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
     }
 }
 
+/// The width of the column for the names of `repos`.
+fn repo_column(repos: &[&RepoRecord]) -> usize {
+    term::column_of(repos.iter().map(|repo| repo.display_name()))
+}
+
 /// What came back out of the bundles, and what did not.
 #[derive(Default)]
 struct Restored {
@@ -843,6 +1002,8 @@ struct Restored {
     why_dropped: BTreeMap<String, String>,
     /// Repository id and file of each copy kept beside the home's storage
     kept: Vec<(String, PathBuf)>,
+    /// The home's own config and policies, where the archive's were different
+    settings_kept: Vec<PathBuf>,
     /// Restored repositories with a copy that should have been kept and was not
     unkept: BTreeSet<String>,
     /// Repositories the network's copy of could not be installed, so the home's may be older
@@ -952,7 +1113,7 @@ fn restore_repositories(
         term::count(carried.len(), "repository", "repositories")
     ));
 
-    let width = term::column_of(carried.iter().map(|repo| repo.display_name()));
+    let width = repo_column(&carried);
     let mut restored = Restored::default();
     for repo in carried {
         match restore_as_planned(repo, plans, &mut restored) {
@@ -967,7 +1128,8 @@ fn restore_repositories(
                     ctx.term.fail(&format!("{} {failed}", repo.display_name()));
                     ctx.term.detail(&e.to_string());
                 } else {
-                    ctx.term.row(Mark::Fail, repo.display_name(), width, failed);
+                    ctx.term
+                        .row(Mark::Fail, &repo.display_name(), width, failed);
                 }
                 restored.drop_one(ctx, &repo.rid, plans.by_rid.get(&repo.rid), &e.to_string());
             }
@@ -1071,7 +1233,12 @@ fn keep(ctx: &Ctx, rid: &str, other: &Kept) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// Copies a bundle, or a repository's folder.
+/// The time as it goes into a file name.
+fn compact_stamp() -> String {
+    crate::cmd::rfc3339_stamp(jiff::Timestamp::now()).replace([':', '-'], "")
+}
+
+/// Copies a file, or a repository's folder.
 fn copy_one(from: &Path, to: &Path) -> Result<()> {
     if from.is_dir() {
         return copy_folder(from, to);
@@ -1136,8 +1303,9 @@ fn restore_one(
                 // A warning and not a failed check, because git rebuilds `HEAD` from the
                 // default branch and no signed history rides on it
                 ctx.term.warn(&format!(
-                    "{}: `{head}` does not name a ref, so it came back without its HEAD",
-                    repo.display_name()
+                    "{}: `{}` does not name a ref, so it came back without its HEAD",
+                    repo.display_name(),
+                    term::visible(head)
                 ));
             }
         }
@@ -1266,7 +1434,7 @@ fn plan_repositories<'a>(
             scratch,
             staging,
             node_id,
-            now: crate::cmd::rfc3339_stamp(jiff::Timestamp::now()).replace([':', '-'], ""),
+            now: compact_stamp(),
             taken: manifest
                 .created
                 .chars()
@@ -1299,13 +1467,13 @@ fn plan_repositories<'a>(
             plans.fetched = network::fetch(ctx, staging, scratch.path(), node_id, &carried)?;
         }
     }
-    let width = term::column_of(carried.iter().map(|repo| repo.display_name()));
+    let width = repo_column(&carried);
     for repo in carried {
         let held = plans.comparison.held(repo);
         let plan = plans.comparison.plan(repo, held, &plans.fetched);
         if plans.fetched.is_any_contacted() {
             let (mark, came) = what_came(repo, &plan, &plans.fetched);
-            ctx.term.row(mark, repo.display_name(), width, &came);
+            ctx.term.row(mark, &repo.display_name(), width, &came);
         }
         plans.by_rid.insert(repo.rid.clone(), plan);
     }
@@ -1638,6 +1806,11 @@ impl PoliciesLost {
         !matches!(self, Self::These(lost) if lost.is_empty())
     }
 
+    /// Whether the report prints a command that puts one back.
+    fn has_a_command(&self) -> bool {
+        matches!(self, Self::These(lost) if lost.iter().any(PolicyCommand::is_safe))
+    }
+
     /// Whether a lost policy may seed a repository without this identity's own work.
     fn may_hold_a_followed_scope(&self) -> bool {
         match self {
@@ -1763,7 +1936,7 @@ fn report_lost_policies(ctx: &Ctx, lost: &PoliciesLost) {
                 .iter()
                 .map(|arg| term::shell_word(arg))
                 .collect();
-            term.command(&crate::cmd::rad_command(ctx, &words.join(" ")));
+            term.command(&rad_command(ctx, &words.join(" ")));
         }
     }
     if !skipped.is_empty() {
@@ -1967,8 +2140,10 @@ fn report(
                      --replay-policies"
                 .to_string(),
             false => format!(
-                "move {} aside, then set your policies again with `rad seed` and `rad follow`",
-                ctx.home.policies_db().display()
+                "move {} aside, then set your policies again with `{}` and `{}`",
+                ctx.home.policies_db().display(),
+                rad_command(ctx, "seed"),
+                rad_command(ctx, "follow")
             ),
         });
     };
@@ -1994,7 +2169,7 @@ fn report(
     let can_start =
         matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_)) && policies.is_ok();
     let mut first = Vec::new();
-    if policies_lost.is_any() {
+    if policies_lost.has_a_command() {
         first.push(Step {
             what: "first put the policies above back",
             command: None,
@@ -2004,8 +2179,8 @@ fn report(
     if policies_lost.may_hold_a_followed_scope() {
         let follow = format!("follow {}", manifest.identity.node_id);
         first.push(Step {
-            what: "if you wrote in a repository they seed that is not in this home, run:",
-            command: Some(crate::cmd::rad_command(ctx, &follow)),
+            what: "if you wrote in a repository you seed that is not in this home, run:",
+            command: Some(rad_command(ctx, &follow)),
         });
     }
     if !to_download.is_empty() {
@@ -2053,6 +2228,14 @@ fn report(
                     "path": path.display().to_string(),
                 }))
                 .collect::<Vec<_>>(),
+            "settingsKept": restored.settings_kept.iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>(),
+            // `null` when the archive's list could not be read
+            "policiesNotRestored": match policies_lost {
+                PoliciesLost::These(lost) => Some(lost.iter().map(|p| &p.id).collect::<Vec<_>>()),
+                PoliciesLost::Unknown => None,
+            },
             "notRestored": dropped,
         }))?;
         return Ok(reported);
@@ -2127,7 +2310,7 @@ fn report(
         term.detail(&format!(
             "if you ever wrote in {one_of_them}, run this before you start your node:"
         ));
-        term.command(&crate::cmd::rad_command(
+        term.command(&rad_command(
             ctx,
             &format!("follow {}", manifest.identity.node_id),
         ));
@@ -2208,9 +2391,9 @@ struct Names<'a> {
 }
 
 impl Names<'_> {
-    fn of<'b>(&'b self, rid: &'b str) -> &'b str {
+    fn of<'b>(&'b self, rid: &'b str) -> Cow<'b, str> {
         let known = self.manifest.repos.iter().find(|repo| repo.rid == rid);
-        known.map_or(rid, RepoRecord::display_name)
+        known.map_or(Cow::Borrowed(rid), RepoRecord::display_name)
     }
 
     fn with_id(&self, rid: &str) -> String {
@@ -2224,7 +2407,7 @@ impl Names<'_> {
     fn list(&self, rids: &[&str], mut say_more: impl FnMut(&str)) {
         let width = term::column_of(rids.iter().map(|rid| self.of(rid)));
         for rid in rids {
-            self.term.named_item(self.of(rid), width, rid);
+            self.term.named_item(&self.of(rid), width, rid);
             say_more(rid);
         }
     }
@@ -2588,14 +2771,6 @@ fn report_how_to_check(
         true => it_or_them(some.len()).to_string(),
         false => names.some_of(some, &unchecked),
     };
-    if !compared.is_empty() {
-        term.detail(&format!(
-            "there is nothing to check if you wrote nothing in {} since {} and ran no other node \
-             with this key",
-            which(&compared),
-            taken_on(names.manifest)
-        ));
-    }
 
     // Another run asks the same nodes, so it helps only where one of them gave no answer
     let (mut settled, unanswered): (Vec<&str>, Vec<&str>) = compared
@@ -2611,9 +2786,7 @@ fn report_how_to_check(
                 term.detail(&format!("the comparison stopped early: {why}"));
                 "fix that and ".to_string()
             }
-            // An answer about any repository shows that the network works
-            (None, None) if fetched.has_any_answer() => String::new(),
-            (None, None) => "connect to the internet and ".to_string(),
+            (None, None) => String::new(),
         };
         let them = which(&unanswered);
         match again {
@@ -2678,16 +2851,30 @@ fn why_unasked(names: &Names, rid: &str) -> Unasked {
     }
 }
 
-/// The day the archive was taken, as the manifest spells it.
-fn taken_on(manifest: &Manifest) -> &str {
-    manifest
-        .created
-        .get(..10)
-        .unwrap_or(manifest.created.as_str())
-}
-
 #[cfg(test)]
 mod tests {
+    /// A rerun would otherwise say each time that the home's policies differ, and keep a copy.
+    #[test]
+    fn a_blocked_node_and_repository_match_the_archive_after_a_replay() {
+        let policies = |scope: &str, alias: Option<&str>| super::Policies {
+            seeding: vec![crate::db::SeedingPolicy {
+                rid: "rad:zone".into(),
+                scope: scope.into(),
+                policy: "block".into(),
+            }],
+            following: vec![crate::db::FollowingPolicy {
+                nid: "z6Mk".into(),
+                alias: alias.map(Into::into),
+                policy: "block".into(),
+            }],
+        };
+        let (archived, replayed) = (policies("all", Some("mallory")), policies("followed", None));
+        assert_eq!(super::as_replayed(&archived), super::as_replayed(&replayed));
+        let mut allowed = archived.clone();
+        allowed.seeding[0].policy = "allow".into();
+        assert_ne!(super::as_replayed(&archived), super::as_replayed(&allowed));
+    }
+
     /// Both spellings of the identity must be the archive's key, because the signed refs are
     /// looked up under the node id and a wrong one compares nothing at exit 0.
     #[test]

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::cmd::Ctx;
+use crate::cmd::{Ctx, rad_backup_command};
 use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::key::SecretKey;
@@ -259,7 +259,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     let Some(kept) = read(&path)? else {
         return Err(Error::refused(
             "this machine has no move code",
-            "`rad backup move --code` makes one",
+            format!("`{}` makes one", rad_backup_command(ctx, "move --code")),
         ));
     };
     if kept.retires_key {
@@ -309,6 +309,7 @@ fn refuse_while_the_moved_key_is_back(ctx: &Ctx, kept: &Kept) -> Result<()> {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "your identity".to_string());
+            let alias = crate::term::visible(&alias);
             Err(Error::refused(
                 format!(
                     "the key that move retires is still at {}, so the move did not finish or \

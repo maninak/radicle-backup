@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::crypt;
 use crate::crypt::{Encryption, Sink};
 use crate::error::{Error, Result};
-use crate::manifest::{Entry, MANIFEST_ENTRY, Manifest};
+use crate::manifest::{Entry, MANIFEST_ENTRY, Manifest, on_one_line};
 
 /// The zstd level `rad-backup` writes, a little slower than the default 3 and meaningfully
 /// smaller on the text in a Radicle home. Levels above about 15 stop paying. A reader does not
@@ -384,7 +384,10 @@ impl Scan {
 }
 
 fn missing(path: &str) -> String {
-    format!("{path}: listed in the archive's record but missing")
+    format!(
+        "{}: listed in the archive's record but missing",
+        on_one_line(path)
+    )
 }
 
 fn wrong_size(path: &str, bytes: u64, listed: u64) -> String {
@@ -478,7 +481,7 @@ impl Walker {
         if !matches!(type_flag, b'0' | b'\0') {
             return Err(self.not_an_archive(format!(
                 "it holds `{}` with tar type `{}`, and the format holds only regular files",
-                String::from_utf8_lossy(raw_name),
+                on_one_line(&String::from_utf8_lossy(raw_name)),
                 type_flag.escape_ascii()
             )));
         }
@@ -493,7 +496,7 @@ impl Walker {
         let name = std::str::from_utf8(raw_name).map_err(|_| {
             self.not_an_archive(format!(
                 "it holds a file name that is not valid UTF-8: {}",
-                String::from_utf8_lossy(raw_name)
+                on_one_line(&String::from_utf8_lossy(raw_name))
             ))
         })?;
         reject_traversal(name, &self.label)?;
@@ -563,7 +566,10 @@ impl Walker {
 
         // The error names the archive, because serde alone names no file
         let manifest = serde_json::from_slice::<Manifest>(json).map_err(|e| {
-            self.not_an_archive(format!("its {MANIFEST_ENTRY} file could not be read: {e}"))
+            self.not_an_archive(format!(
+                "its {MANIFEST_ENTRY} file could not be read: {}",
+                on_one_line(&e.to_string())
+            ))
         })?;
         if manifest.format > crate::manifest::FORMAT_VERSION {
             return Err(Error::ArchiveTooNew {
@@ -807,9 +813,10 @@ fn reject_traversal(entry_path: &str, archive: &Path) -> Result<()> {
         return Err(Error::NotAnArchive {
             path: archive.to_path_buf(),
             reason: format!(
-                "it holds a file named `{entry_path}`, which is not a name the format allows: \
+                "it holds a file named `{}`, which is not a name the format allows: \
                  `/`-separated parts of printable ASCII other than space, `\\`, `:` and `~`, \
-                 none of them empty, ending in `.` or naming a Windows device"
+                 none of them empty, ending in `.` or naming a Windows device",
+                on_one_line(entry_path)
             ),
         });
     }
@@ -874,7 +881,7 @@ fn reject_hostile_rid(rid: &str, archive: &Path) -> Result<()> {
     if !crate::manifest::is_identifier(rid) {
         return Err(Error::NotAnArchive {
             path: archive.to_path_buf(),
-            reason: format!("`{rid}` is not a repository id"),
+            reason: format!("`{}` is not a repository id", on_one_line(rid)),
         });
     }
     Ok(())

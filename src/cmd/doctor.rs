@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::cli::Doctor;
-use crate::cmd::Ctx;
+use crate::cmd::{Commands, Ctx};
 use crate::db;
 use crate::error::{EXIT_CHECKS_FAILED, Error, Result};
 use crate::git::Git;
@@ -14,7 +14,7 @@ use crate::key::{Identity, SecretKey};
 use crate::manifest::RepoSelection;
 use crate::rad::Rad;
 use crate::state;
-use crate::term::{self, Mark, shell_word};
+use crate::term::{self, Mark, shell_quoted, shell_word};
 
 /// The age in days past which a backup stops counting as one, so a timer that stopped
 /// firing shows within a month.
@@ -154,7 +154,7 @@ impl Check {
     ///
     /// A pass turns `Unknown`, because a record missing its document looks like a public
     /// repository nobody delegates. A finding stays, and its detail says the count is a floor.
-    fn qualified_by_unread(mut self, unread: usize) -> Self {
+    fn qualified_by_unread(mut self, unread: usize, commands: &Commands) -> Self {
         if unread == 0 {
             return self;
         }
@@ -167,8 +167,10 @@ impl Check {
             self.verdict = Verdict::Unknown;
         }
         self.remedy.get_or_insert_with(|| {
-            "put `rad` on PATH, or check that `rad inspect` answers here, then run again"
-                .to_string()
+            format!(
+                "put `rad` on PATH, or check that `{}` answers here, then run again",
+                commands.rad("inspect")
+            )
         });
         self
     }
@@ -343,11 +345,13 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
     let directory = crate::cmd::archive_dir_from_env(args.dir.as_deref(), record);
     let newest = crate::archives::newest(&directory, &node_id)?;
 
+    let commands = Commands::from_env(ctx);
+    let is_restored = record.is_some_and(|record| record.restored.is_some());
     let mut checks = vec![check_key_protection(&secret, &home.secret_key())];
     checks.push(
-        match resized(record, newest.as_ref()) {
+        match resized(record, newest.as_ref(), &commands) {
             Some(damaged) => damaged,
-            None => check_backup_freshness(&stored, newest.as_ref(), &directory, now),
+            None => check_backup_freshness(&stored, newest.as_ref(), &directory, now, &commands),
         }
         .after_a_scheduled_run(crate::cmd::schedule::last_failure_from_env(home.path())),
     );
@@ -355,8 +359,14 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
         &ctx.identities(),
         newest.as_ref(),
         record,
+        &commands,
     )?);
-    checks.push(check_archive_location(home.path(), newest.as_ref(), record));
+    checks.push(check_archive_location(
+        home.path(),
+        newest.as_ref(),
+        record,
+        &commands,
+    ));
     checks.push(
         check_private_coverage(
             &inventory,
@@ -364,15 +374,18 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
             record,
             newest.as_ref(),
             routing_unreadable.is_some(),
+            &commands,
         )
-        .qualified_by_unread(unread),
+        .qualified_by_unread(unread, &commands),
     );
     checks.push(
         check_sole_delegate(
             &inventory,
             newest.is_some() || record.is_some_and(|record| record.restored.is_none()),
+            is_restored,
+            &commands,
         )
-        .qualified_by_unread(unread),
+        .qualified_by_unread(unread, &commands),
     );
     checks.push(
         check_replication(
@@ -382,8 +395,10 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
                 routing_unreadable,
                 db::saw_schema_drift_in(&home.node_db(), "routing table"),
             ),
+            is_restored,
+            &commands,
         )
-        .qualified_by_unread(unread),
+        .qualified_by_unread(unread, &commands),
     );
     checks.push(check_second_key_copy(&stored));
     let (synced_heads, synced_unreadable) = tolerate(
@@ -402,8 +417,10 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
                 // the routing table first, and drift there says nothing about this table
                 db::saw_schema_drift_in(&home.node_db(), "sync status table"),
             ),
+            is_restored,
+            &commands,
         )
-        .qualified_by_unread(unread),
+        .qualified_by_unread(unread, &commands),
     );
     Ok(checks)
 }
@@ -422,8 +439,8 @@ fn check_key_protection(secret: &SecretKey, key_path: &std::path::Path) -> Check
             "the key is stored in the clear, so anyone who can read the file is you",
         )
         .with_remedy(format!(
-            "add one: ssh-keygen -p -f '{}'",
-            key_path.display()
+            "add one: ssh-keygen -p -f {}",
+            shell_quoted(&key_path.display().to_string())
         )),
     }
 }
@@ -508,6 +525,7 @@ fn newer_elsewhere(
 fn resized(
     record: Option<&state::Record>,
     newest: Option<&crate::archives::Archive>,
+    commands: &Commands,
 ) -> Option<Check> {
     let record = record.filter(|record| record_is_about(record, newest))?;
     let state::ArchiveFile::Resized { now, written } = record.file() else {
@@ -522,7 +540,7 @@ fn resized(
                 "{path} was written with {written} bytes and has {now} now, so it may be damaged"
             ),
         )
-        .with_remedy("take another: rad backup"),
+        .with_remedy(format!("take another: {}", commands.rad_backup(""))),
     )
 }
 
@@ -536,6 +554,7 @@ fn check_backup_freshness(
     newest: Option<&crate::archives::Archive>,
     directory: &std::path::Path,
     now: jiff::Timestamp,
+    commands: &Commands,
 ) -> Check {
     const ID: CheckId = CheckId::Backup;
     // The path is absolute, because the directory defaults to `.` and the remedy is a command
@@ -579,7 +598,10 @@ fn check_backup_freshness(
                          earlier ones could not be read"
                     ),
                 )
-                .with_remedy("take another to replace it: rad backup");
+                .with_remedy(format!(
+                    "take another to replace it: {}",
+                    commands.rad_backup("")
+                ));
             }
             return Check::new(
                 ID,
@@ -589,7 +611,7 @@ fn check_backup_freshness(
                      one"
                 ),
             )
-            .with_remedy(format!("rad backup --output {}", shell_word(&looked_in)));
+            .with_remedy(commands.rad_backup(&format!("--output {}", shell_word(&looked_in))));
         }
     };
 
@@ -610,7 +632,10 @@ fn check_backup_freshness(
             Verdict::Unknown,
             format!("{named} is stamped in the future, so its age cannot be judged{beside}"),
         )
-        .with_remedy("check the clock on the machine that took it, then `rad backup`"),
+        .with_remedy(format!(
+            "check the clock on the machine that took it, then `{}`",
+            commands.rad_backup("")
+        )),
         Some(days) if days <= STALE_AFTER_DAYS => Check::new(
             ID,
             Verdict::Pass,
@@ -621,7 +646,7 @@ fn check_backup_freshness(
             Verdict::Warn,
             format!("{named} was taken {}{beside}", term::days_ago(days)),
         )
-        .with_remedy("rad backup"),
+        .with_remedy(commands.rad_backup("")),
         None => Check::new(
             ID,
             Verdict::Unknown,
@@ -636,7 +661,10 @@ fn check_backup_freshness(
             verdict: Verdict::Warn,
             ..check
         }
-        .with_remedy("take another where rad-backup can find it: rad backup"),
+        .with_remedy(format!(
+            "take another where rad-backup can find it: {}",
+            commands.rad_backup("")
+        )),
         false => check,
     }
 }
@@ -660,6 +688,7 @@ fn check_archive_encryption(
     identities: &crate::crypt::Identities,
     newest: Option<&crate::archives::Archive>,
     record: Option<&state::Record>,
+    commands: &Commands,
 ) -> Result<Check> {
     const ID: CheckId = CheckId::ArchiveEncryption;
     let Some(archive) = newest else {
@@ -701,7 +730,7 @@ fn check_archive_encryption(
         let mut file =
             std::fs::File::open(&archive.path).map_err(|e| Error::io(&archive.path, e))?;
         return Ok(match crate::crypt::scrypt_work(&mut file) {
-            Ok(work) => passphrase_archive_check(&name, work),
+            Ok(work) => passphrase_archive_check(&name, work, commands),
             Err(Error::PathlessIo(e)) => return Err(Error::io(&archive.path, e)),
             Err(e) => Check::new(
                 ID,
@@ -718,7 +747,7 @@ fn check_archive_encryption(
             Verdict::Unknown,
             format!("{name} is encrypted to a key, and no key was offered to try against it"),
         )
-        .with_remedy("rad backup doctor --identity ~/.ssh/id_ed25519"));
+        .with_remedy(commands.rad_backup("doctor --identity ~/.ssh/id_ed25519")));
     }
     // Building the zstd decoder makes age produce the file key, so an open proves the key on
     // hand works without reading the whole archive. The open never prompts, because a report
@@ -748,7 +777,11 @@ fn check_archive_encryption(
 }
 
 /// The verdict on a passphrase archive whose header is readable, from the work it asks for.
-fn passphrase_archive_check(name: &str, work: Option<crate::crypt::Work>) -> Check {
+fn passphrase_archive_check(
+    name: &str,
+    work: Option<crate::crypt::Work>,
+    commands: &Commands,
+) -> Check {
     const ID: CheckId = CheckId::ArchiveEncryption;
     let Some(work) = work else {
         return Check::new(
@@ -767,10 +800,11 @@ fn passphrase_archive_check(name: &str, work: Option<crate::crypt::Work>) -> Che
                  that passphrase takes only {mib} MiB of memory, so it is easier to guess"
             ),
         )
-        .with_remedy(
-            "free some memory or raise the process's memory limit, run `rad backup` again, \
-             and choose a long passphrase",
-        );
+        .with_remedy(format!(
+            "free some memory or raise the process's memory limit, run `{}` again, and choose a \
+             long passphrase",
+            commands.rad_backup("")
+        ));
     }
     Check::new(
         ID,
@@ -803,6 +837,7 @@ fn check_archive_location(
     home: &std::path::Path,
     newest: Option<&crate::archives::Archive>,
     record: Option<&state::Record>,
+    commands: &Commands,
 ) -> Check {
     const ID: CheckId = CheckId::ArchiveLocation;
     // The file found here answers first, then the path the record remembers, which may be on
@@ -820,9 +855,10 @@ fn check_archive_location(
                 Verdict::Unknown,
                 format!("{archive} is not there now, so where it is cannot be checked"),
             )
-            .with_remedy(
-                "if you moved it to another disk, nothing is wrong. If not, run `rad backup`",
-            ),
+            .with_remedy(format!(
+                "if you moved it to another disk, nothing is wrong. If not, run `{}`",
+                commands.rad_backup("")
+            )),
             (Some(_), None) => Check::new(
                 ID,
                 Verdict::Unknown,
@@ -874,6 +910,7 @@ fn check_private_coverage(
     record: Option<&state::Record>,
     newest: Option<&crate::archives::Archive>,
     routing_is_unreadable: bool,
+    commands: &Commands,
 ) -> Check {
     const ID: CheckId = CheckId::PrivateRepositories;
     let private: Vec<&crate::manifest::RepoRecord> = inventory.private().collect();
@@ -902,7 +939,7 @@ fn check_private_coverage(
                 if changed == 1 { "has" } else { "have" }
             ),
         )
-        .with_remedy("rad backup --repos private");
+        .with_remedy(commands.rad_backup("--repos private"));
     }
     if missing.is_empty() {
         return match vouched {
@@ -929,10 +966,10 @@ fn check_private_coverage(
                         Verdict::Unknown,
                         format!("{all} in {recorded}, which was not found"),
                     )
-                    .with_remedy(
-                        "point --dir at the directory that holds it, or run `rad backup --repos \
-                         private`",
-                    ),
+                    .with_remedy(format!(
+                        "point --dir at the directory that holds it, or run `{}`",
+                        commands.rad_backup("--repos private")
+                    )),
                     (Some(recorded), Some(found)) => Check::new(
                         ID,
                         Verdict::Unknown,
@@ -941,10 +978,10 @@ fn check_private_coverage(
                             found.name()
                         ),
                     )
-                    .with_remedy(
-                        "point --dir at the directory that holds it, or run `rad backup --repos \
-                         private`",
-                    ),
+                    .with_remedy(format!(
+                        "point --dir at the directory that holds it, or run `{}`",
+                        commands.rad_backup("--repos private")
+                    )),
                 }
             }
         };
@@ -962,7 +999,7 @@ fn check_private_coverage(
                 private.len()
             ),
         )
-        .with_remedy("rad backup --repos private");
+        .with_remedy(commands.rad_backup("--repos private"));
     }
     let alone = missing
         .iter()
@@ -991,7 +1028,7 @@ fn check_private_coverage(
     } else {
         Verdict::Fail
     };
-    Check::new(ID, verdict, detail).with_remedy("rad backup --repos private")
+    Check::new(ID, verdict, detail).with_remedy(commands.rad_backup("--repos private"))
 }
 
 /// Whether losing the key would also cost the repositories nobody else can update.
@@ -999,8 +1036,13 @@ fn check_private_coverage(
 /// `key_is_archived` is whether an archive of the key is known, found on disk or recorded as
 /// written. A restore's record does not count, because its source may be gone. Age does not
 /// matter, because an old archive holds the same key.
-fn check_sole_delegate(inventory: &Inventory, key_is_archived: bool) -> Check {
-    let sole: Vec<&str> = inventory
+fn check_sole_delegate(
+    inventory: &Inventory,
+    key_is_archived: bool,
+    is_restored: bool,
+    commands: &Commands,
+) -> Check {
+    let sole: Vec<_> = inventory
         .solely_delegated()
         .map(|repo| repo.display_name())
         .collect();
@@ -1034,17 +1076,21 @@ fn check_sole_delegate(inventory: &Inventory, key_is_archived: bool) -> Check {
             Verdict::Warn,
             format!("if you lose your key, nobody can update {count}: {names}"),
         )
-        .with_remedy("back up your key: rad backup");
+        .with_remedy(format!("back up your key: {}", commands.rad_backup("")));
     }
     Check::new(
         ID,
         Verdict::Pass,
         format!("you are the only delegate of {count}: {names}"),
     )
-    .with_remedy(
-        "if you lose your key, your backup brings it back. To add a second delegate: rad id \
-         update --repo <rid> --delegate <did>",
-    )
+    .with_remedy(match is_restored {
+        // Adding one writes to the repository, which a restore may have listed to check first
+        true => "if you lose your key, your backup brings it back".to_string(),
+        false => format!(
+            "if you lose your key, your backup brings it back. To add a second delegate: {}",
+            commands.rad("id update --repo <rid> --delegate <did>")
+        ),
+    })
 }
 
 /// Reads a database that must not end the report, warning when the read fails.
@@ -1086,11 +1132,27 @@ impl NothingCameBack {
     }
 }
 
+/// A remedy that puts a node on the network. After a restore it waits for the check that restore
+/// may have asked for, because a node that signs on an older copy splits the user's history.
+fn checked_first(is_restored: bool, remedy: String) -> String {
+    match is_restored {
+        true => format!(
+            "if your last restore listed repositories to check, check them first. Then {remedy}"
+        ),
+        false => remedy,
+    }
+}
+
 /// The remedy for a table that came back empty, by why it did.
 ///
 /// `then` completes the advice to start a node that has not run. A running node whose schema
 /// this build cannot read also comes back empty, and is never told to start.
-fn empty_because(nothing_came_back: &NothingCameBack, then: &str) -> String {
+fn empty_because(
+    nothing_came_back: &NothingCameBack,
+    is_restored: bool,
+    commands: &Commands,
+    then: &str,
+) -> String {
     match nothing_came_back {
         NothingCameBack::Unreadable(why) => why.clone(),
         NothingCameBack::SchemaHasMovedOn => {
@@ -1099,7 +1161,11 @@ fn empty_because(nothing_came_back: &NothingCameBack, then: &str) -> String {
                 .to_string()
         }
         NothingCameBack::NodeHasNotRun => {
-            format!("start the node with `rad node start` and {then}")
+            let start = commands.rad("node start");
+            checked_first(
+                is_restored,
+                format!("start the node with `{start}` and {then}"),
+            )
         }
     }
 }
@@ -1108,6 +1174,8 @@ fn check_replication(
     inventory: &Inventory,
     routing: &BTreeMap<String, u64>,
     nothing_came_back: &NothingCameBack,
+    is_restored: bool,
+    commands: &Commands,
 ) -> Check {
     // The filter is `is_public`, because a record whose identity document was never read has
     // no visibility, and this list ends in `rad sync --announce`. The caller qualifies the
@@ -1119,7 +1187,7 @@ fn check_replication(
     if public.clone().next().is_none() && inventory.identities_not_read() == 0 {
         return Check::new(ID, Verdict::Pass, "your node holds none");
     }
-    let alone: Vec<&str> = public
+    let alone: Vec<_> = public
         .filter(|repo| routing.get(&repo.rid).copied().unwrap_or(0) == 0)
         .map(|repo| repo.display_name())
         .collect();
@@ -1133,6 +1201,8 @@ fn check_replication(
         };
         return Check::new(ID, Verdict::Unknown, found).with_remedy(empty_because(
             nothing_came_back,
+            is_restored,
+            commands,
             "let it connect to other nodes",
         ));
     }
@@ -1153,7 +1223,13 @@ fn check_replication(
             alone.join(", ")
         ),
     )
-    .with_remedy("announce them with `rad sync --announce <rid>`, or ask a seed to hold a copy")
+    .with_remedy(checked_first(
+        is_restored,
+        format!(
+            "announce them with `{}`, or ask a seed to hold a copy",
+            commands.rad("sync --announce <rid>")
+        ),
+    ))
 }
 
 /// Work signed here that has reached no other node.
@@ -1165,6 +1241,8 @@ fn check_sigrefs_propagation(
     synced_heads: &BTreeMap<String, BTreeSet<String>>,
     node_id: &str,
     nothing_came_back: &NothingCameBack,
+    is_restored: bool,
+    commands: &Commands,
 ) -> Check {
     const ID: CheckId = CheckId::UnsharedWork;
     // Only repositories known to be public count, because this list ends in `rad sync
@@ -1191,12 +1269,17 @@ fn check_sigrefs_propagation(
         };
         return Check::new(ID, Verdict::Unknown, found).with_remedy(empty_because(
             nothing_came_back,
-            "run `rad backup doctor` again once it has synced",
+            is_restored,
+            commands,
+            &format!(
+                "run `{}` again once it has synced",
+                commands.rad_backup("doctor")
+            ),
         ));
     }
 
     // A head that reached any node, at any time, has left this disk, so sync times are ignored
-    let here_only: Vec<&str> = yours
+    let here_only: Vec<_> = yours
         .into_iter()
         .filter(|(repo, mine)| {
             !synced_heads
@@ -1222,10 +1305,13 @@ fn check_sigrefs_propagation(
             here_only.join(", ")
         ),
     )
-    .with_remedy(
-        "announce them with `rad sync --announce <rid>`. Keep your backups until another node \
-         has them",
-    )
+    .with_remedy(checked_first(
+        is_restored,
+        format!(
+            "announce them with `{}`. Keep your backups until another node has them",
+            commands.rad("sync --announce <rid>")
+        ),
+    ))
 }
 
 /// Whether another machine may still be running this identity.
@@ -1376,18 +1462,23 @@ mod tests {
     #[test]
     fn the_archive_checks_skip_when_there_is_no_archive_and_no_record_of_one() {
         let home = std::path::Path::new("/nowhere");
-        let none = check_archive_encryption(&Default::default(), None, None)
+        let none = check_archive_encryption(&Default::default(), None, None, &Commands::default())
             .expect("no archive is not an error");
         assert_eq!(none.verdict, Verdict::Skipped, "{}", none.detail);
-        let none = check_archive_location(home, None, None);
+        let none = check_archive_location(home, None, None, &Commands::default());
         assert_eq!(none.verdict, Verdict::Skipped, "{}", none.detail);
 
         // A `--stdout` run leaves an archive somewhere this tool cannot see
         let recorded = record();
-        let elsewhere = check_archive_encryption(&Default::default(), None, Some(&recorded))
-            .expect("no archive is not an error");
+        let elsewhere = check_archive_encryption(
+            &Default::default(),
+            None,
+            Some(&recorded),
+            &Commands::default(),
+        )
+        .expect("no archive is not an error");
         assert_eq!(elsewhere.verdict, Verdict::Unknown, "{}", elsewhere.detail);
-        let elsewhere = check_archive_location(home, None, Some(&recorded));
+        let elsewhere = check_archive_location(home, None, Some(&recorded), &Commands::default());
         assert_eq!(elsewhere.verdict, Verdict::Unknown, "{}", elsewhere.detail);
     }
 
@@ -1402,7 +1493,13 @@ mod tests {
 
     /// Judges freshness from the state record alone, with nothing on disk.
     fn recorded_freshness(stored: &state::Stored, now: jiff::Timestamp) -> Check {
-        check_backup_freshness(stored, None, std::path::Path::new("/nowhere"), now)
+        check_backup_freshness(
+            stored,
+            None,
+            std::path::Path::new("/nowhere"),
+            now,
+            &Commands::default(),
+        )
     }
 
     /// An archive found on disk, stamped `when`. Freshness never opens one, so the path need
@@ -1425,6 +1522,7 @@ mod tests {
             Some(&found(when)),
             std::path::Path::new("/nowhere"),
             now,
+            &Commands::default(),
         )
     }
 
@@ -1445,6 +1543,7 @@ mod tests {
             Some(&found("2025-08-14T12:00:00Z")),
             std::path::Path::new("/nowhere"),
             now,
+            &Commands::default(),
         );
         assert_eq!(stale_file.verdict, Verdict::Warn, "{}", stale_file.detail);
         assert!(
@@ -1460,6 +1559,7 @@ mod tests {
             Some(&found("2026-08-12T12:00:00Z")),
             std::path::Path::new("/nowhere"),
             now,
+            &Commands::default(),
         );
         assert_eq!(fresh_file.verdict, Verdict::Pass, "{}", fresh_file.detail);
         assert!(
@@ -1474,6 +1574,7 @@ mod tests {
             Some(&found("2026-08-14T00:00:00Z")),
             std::path::Path::new("/nowhere"),
             now,
+            &Commands::default(),
         );
         assert_eq!(newest_here.verdict, Verdict::Pass, "{}", newest_here.detail);
         assert!(
@@ -1603,7 +1704,7 @@ mod tests {
 
         let mut record = record();
         record.archive = Some(archive.to_string_lossy().into_owned());
-        let check = check_archive_location(&dir, None, Some(&record));
+        let check = check_archive_location(&dir, None, Some(&record), &Commands::default());
         assert_eq!(check.verdict, Verdict::Warn);
         assert!(
             check.remedy.is_some_and(|remedy| remedy.contains("sync")),
@@ -1662,8 +1763,13 @@ mod tests {
         let mut record = record();
         record.is_encrypted = true;
 
-        let check = check_archive_encryption(&Default::default(), Some(&archive), Some(&record))
-            .expect("the header is readable");
+        let check = check_archive_encryption(
+            &Default::default(),
+            Some(&archive),
+            Some(&record),
+            &Commands::default(),
+        )
+        .expect("the header is readable");
         assert_eq!(check.verdict, Verdict::Fail, "{}", check.detail);
         assert!(check.detail.contains("plain.tar.zst"), "{}", check.detail);
 
@@ -1697,8 +1803,13 @@ mod tests {
         let archive = archive_at(&dir, "encrypted.tar.zst.age", &encrypted);
 
         // No passphrase is given or read, because nobody schedules a report that prompts
-        let check = check_archive_encryption(&Default::default(), Some(&archive), None)
-            .expect("the header is readable");
+        let check = check_archive_encryption(
+            &Default::default(),
+            Some(&archive),
+            None,
+            &Commands::default(),
+        )
+        .expect("the header is readable");
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
 
         let _ = std::fs::remove_dir_all(dir);
@@ -1726,13 +1837,19 @@ mod tests {
         ));
         // A move code is drawn, so its archive is judged by the code and not the stretching
         let drawn = archive_at_factor(&dir, "drawn.tar.zst.age", &encrypted, 8);
-        let check = check_archive_encryption(&Default::default(), Some(&drawn), None)
-            .expect("the header is readable");
+        let check = check_archive_encryption(
+            &Default::default(),
+            Some(&drawn),
+            None,
+            &Commands::default(),
+        )
+        .expect("the header is readable");
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
 
         let full = archive_at_factor(&dir, "full.tar.zst.age", &encrypted, 18);
-        let check = check_archive_encryption(&Default::default(), Some(&full), None)
-            .expect("the header is readable");
+        let check =
+            check_archive_encryption(&Default::default(), Some(&full), None, &Commands::default())
+                .expect("the header is readable");
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
         assert!(check.detail.contains("256 MiB"), "{}", check.detail);
 
@@ -1742,6 +1859,7 @@ mod tests {
                 required: 16,
                 target: 18,
             }),
+            &Commands::default(),
         );
         assert_eq!(light.verdict, Verdict::Warn, "{}", light.detail);
         assert!(light.detail.contains("64 MiB"), "{}", light.detail);
@@ -1772,8 +1890,13 @@ mod tests {
         let damaged = [&bytes[..salt], b"AAAA", &bytes[salt_ends..]].concat();
         std::fs::write(&archive.path, damaged).expect("the archive is writable");
 
-        let check = check_archive_encryption(&Default::default(), Some(&archive), None)
-            .expect("the file is readable");
+        let check = check_archive_encryption(
+            &Default::default(),
+            Some(&archive),
+            None,
+            &Commands::default(),
+        )
+        .expect("the file is readable");
         assert_eq!(check.verdict, Verdict::Fail, "{}", check.detail);
     }
 
@@ -1788,8 +1911,13 @@ mod tests {
 
         // With no key offered nothing is tried, and a pass would vouch for an archive whose
         // key may be lost
-        let blind = check_archive_encryption(&Default::default(), Some(&archive), None)
-            .expect("the header is readable");
+        let blind = check_archive_encryption(
+            &Default::default(),
+            Some(&archive),
+            None,
+            &Commands::default(),
+        )
+        .expect("the header is readable");
         assert_eq!(blind.verdict, Verdict::Unknown, "{}", blind.detail);
         assert!(
             blind.remedy.is_some(),
@@ -1802,7 +1930,7 @@ mod tests {
             files: vec![key_file],
             ..Default::default()
         };
-        let opened = check_archive_encryption(&offered, Some(&archive), None)
+        let opened = check_archive_encryption(&offered, Some(&archive), None, &Commands::default())
             .expect("the header is readable");
         assert_eq!(opened.verdict, Verdict::Pass, "{}", opened.detail);
 
@@ -1820,6 +1948,7 @@ mod tests {
             },
             Some(&archive),
             None,
+            &Commands::default(),
         )
         .expect("the header is readable");
         assert_eq!(wrong.verdict, Verdict::Fail, "{}", wrong.detail);
@@ -1857,6 +1986,7 @@ mod tests {
             },
             Some(&archive),
             None,
+            &Commands::default(),
         )
         .expect("the header is readable");
         assert_eq!(locked.verdict, Verdict::Unknown, "{}", locked.detail);
@@ -1877,6 +2007,7 @@ mod tests {
             },
             Some(&archive),
             None,
+            &Commands::default(),
         )
         .expect("the header is readable");
         assert_eq!(opened.verdict, Verdict::Pass, "{}", opened.detail);
@@ -1918,14 +2049,14 @@ mod tests {
         repo.delegates = vec![ME.to_string()];
         let inventory = holding(vec![repo]);
 
-        let unarchived = check_sole_delegate(&inventory, false);
+        let unarchived = check_sole_delegate(&inventory, false, false, &Commands::default());
         assert_eq!(unarchived.verdict, Verdict::Warn, "{}", unarchived.detail);
         assert!(
             unarchived.remedy.is_some(),
             "a warning with no way out is a nag"
         );
 
-        let archived = check_sole_delegate(&inventory, true);
+        let archived = check_sole_delegate(&inventory, true, false, &Commands::default());
         assert_eq!(archived.verdict, Verdict::Pass, "{}", archived.detail);
     }
 
@@ -1945,8 +2076,14 @@ mod tests {
             ),
         ]);
 
-        let check =
-            check_sigrefs_propagation(&inventory, &synced, ME, &NothingCameBack::NodeHasNotRun);
+        let check = check_sigrefs_propagation(
+            &inventory,
+            &synced,
+            ME,
+            &NothingCameBack::NodeHasNotRun,
+            false,
+            &Commands::default(),
+        );
         assert_eq!(check.verdict, Verdict::Warn);
         assert!(check.detail.contains("rad:zBBB"), "{}", check.detail);
         assert!(!check.detail.contains("rad:zAAA"), "{}", check.detail);
@@ -1962,8 +2099,14 @@ mod tests {
             BTreeSet::from(["ABCDEF01".to_string()]),
         )]);
 
-        let check =
-            check_sigrefs_propagation(&inventory, &synced, ME, &NothingCameBack::NodeHasNotRun);
+        let check = check_sigrefs_propagation(
+            &inventory,
+            &synced,
+            ME,
+            &NothingCameBack::NodeHasNotRun,
+            false,
+            &Commands::default(),
+        );
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
     }
 
@@ -1981,6 +2124,8 @@ mod tests {
             &synced,
             ME,
             &NothingCameBack::NodeHasNotRun,
+            false,
+            &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
     }
@@ -1993,10 +2138,39 @@ mod tests {
             &BTreeMap::new(),
             ME,
             &NothingCameBack::NodeHasNotRun,
+            false,
+            &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
         let remedy = check.remedy.expect("an unknown says what would answer it");
         assert!(remedy.contains("rad node start"), "{remedy}");
+    }
+
+    /// Starting a node or announcing on an older copy splits the user's history, and a command
+    /// without the home acts on another one.
+    #[test]
+    fn a_remedy_after_a_restore_puts_the_check_first_and_names_the_home() {
+        let inventory = holding(vec![public_repo_signed_at("rad:zone", "aaa")]);
+        let commands = Commands {
+            chosen_home: Some("/other home".into()),
+        };
+        let not_run = NothingCameBack::NodeHasNotRun;
+        let elsewhere = BTreeMap::from([("rad:zother".to_string(), 1)]);
+        let heads = BTreeMap::from([("rad:zone".to_string(), BTreeSet::from(["b".to_string()]))]);
+        for routing in [BTreeMap::new(), elsewhere] {
+            let checks = [
+                check_replication(&inventory, &routing, &not_run, true, &commands),
+                check_sigrefs_propagation(&inventory, &heads, ME, &not_run, true, &commands),
+            ];
+            for check in checks {
+                let remedy = check.remedy.expect("it has one");
+                assert!(
+                    remedy.starts_with("if your last restore listed"),
+                    "{remedy}"
+                );
+                assert!(remedy.contains("RAD_HOME='/other home' rad "), "{remedy}");
+            }
+        }
     }
 
     /// An empty table has two causes, and starting a node answers only one. A node running
@@ -2009,6 +2183,8 @@ mod tests {
             &BTreeMap::new(),
             ME,
             &NothingCameBack::SchemaHasMovedOn,
+            false,
+            &Commands::default(),
         );
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
         let remedy = check.remedy.expect("an unknown says what would answer it");
@@ -2018,6 +2194,8 @@ mod tests {
             &inventory,
             &BTreeMap::new(),
             &NothingCameBack::SchemaHasMovedOn,
+            false,
+            &Commands::default(),
         );
         let remedy = check.remedy.expect("an unknown says what would answer it");
         assert!(!remedy.contains("rad node start"), "{remedy}");
@@ -2129,14 +2307,28 @@ mod tests {
             taken: "2026-08-13T12:00:00Z".parse().expect("a valid instant"),
             encrypted: Some(true),
         };
-        let check = check_private_coverage(&inventory, ME, Some(&record), Some(&found), false);
+        let check = check_private_coverage(
+            &inventory,
+            ME,
+            Some(&record),
+            Some(&found),
+            false,
+            &Commands::default(),
+        );
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
 
         // Work signed since is in no archive
         let moved = vec![public_repo_signed_at("rad:zAAA", "bbb")];
         let mut moved = holding(moved);
         moved.records[0].visibility = Some("private".to_string());
-        let check = check_private_coverage(&moved, ME, Some(&record), Some(&found), false);
+        let check = check_private_coverage(
+            &moved,
+            ME,
+            Some(&record),
+            Some(&found),
+            false,
+            &Commands::default(),
+        );
         assert_eq!(check.verdict, Verdict::Warn, "{}", check.detail);
 
         // The same record beside a different archive, and beside none at all
@@ -2145,7 +2337,14 @@ mod tests {
             ..found
         };
         for newest in [Some(&other), None] {
-            let check = check_private_coverage(&inventory, ME, Some(&record), newest, false);
+            let check = check_private_coverage(
+                &inventory,
+                ME,
+                Some(&record),
+                newest,
+                false,
+                &Commands::default(),
+            );
             assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
             assert!(
                 check.detail.contains("/backups/one.tar.zst.age"),
@@ -2165,7 +2364,7 @@ mod tests {
         let inventory = holding(vec![private]);
 
         // Not in any archive, and nothing to say who else has it
-        let check = check_private_coverage(&inventory, ME, None, None, true);
+        let check = check_private_coverage(&inventory, ME, None, None, true, &Commands::default());
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
         assert!(
             check.detail.contains("could not be told"),
@@ -2174,7 +2373,7 @@ mod tests {
         );
 
         // The same inventory with the table read and genuinely empty is still a finding
-        let check = check_private_coverage(&inventory, ME, None, None, false);
+        let check = check_private_coverage(&inventory, ME, None, None, false, &Commands::default());
         assert_eq!(check.verdict, Verdict::Fail, "{}", check.detail);
     }
 

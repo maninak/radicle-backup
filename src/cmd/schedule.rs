@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::cli::Schedule;
-use crate::cmd::Ctx;
+use crate::cmd::{Ctx, rad_backup_command};
 use crate::error::{Error, Result};
 use crate::exec::Tool;
 use crate::term;
@@ -71,12 +71,18 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
                     "systemd would not disable {TIMER}, so the timer may still be armed{}",
                     term::quoted("systemctl", &why)
                 ),
-                "fix that, then run `rad backup schedule --off` again",
+                format!(
+                    "fix that, then run `{}` again",
+                    rad_backup_command(ctx, "schedule --off")
+                ),
             ));
         }
         ctx.term
             .ok("the timer is off. The unit files are still there");
-        ctx.term.hint("turn it back on with `rad backup schedule`");
+        ctx.term.hint(&format!(
+            "turn it back on with `{}`",
+            rad_backup_command(ctx, "schedule")
+        ));
         return Ok(());
     }
     // Only now, because `--off` must work on a home whose key `move` retired
@@ -339,7 +345,10 @@ fn status(ctx: &Ctx, systemctl: &Tool) -> Result<()> {
         }
     } else {
         ctx.term.warn("no backup is scheduled on this machine");
-        ctx.term.detail("turn one on with `rad backup schedule`");
+        ctx.term.detail(&format!(
+            "turn one on with `{}`",
+            rad_backup_command(ctx, "schedule")
+        ));
     }
     if let Some(failure) = last_failure {
         ctx.term

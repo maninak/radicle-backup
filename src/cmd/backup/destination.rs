@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archives::{Completeness, archive_name, file_stamp, noted_completeness, sidecar_path};
 use crate::cli::Create;
+use crate::cmd::Commands;
 use crate::crypt::Encryption;
 use crate::error::{Error, Result};
 use crate::key::Identity;
@@ -136,6 +137,7 @@ pub(super) fn prepare(
     now: &jiff::Timestamp,
     encryption: &Encryption,
     stdout_is_terminal: bool,
+    commands: &Commands,
 ) -> Result<Destination> {
     if args.stdout {
         // A terminal keeps what it shows in scrollback that no zeroized buffer reaches, and a
@@ -157,7 +159,7 @@ pub(super) fn prepare(
     );
     let requested = args.output.clone().unwrap_or_else(|| PathBuf::from("."));
     let mount = crate::cmd::schedule::mount_from_env(&requested);
-    refuse_an_unmounted_disk(mount.as_deref())?;
+    refuse_an_unmounted_disk(mount.as_deref(), commands)?;
 
     let final_path = if names_an_archive(&requested) {
         if let Some(parent) = requested.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -181,12 +183,15 @@ pub(super) fn prepare(
 
 /// Refuses when no disk is mounted at `mount`, because the archive would go to a plain folder on
 /// the disk it is meant to outlive.
-fn refuse_an_unmounted_disk(mount: Option<&Path>) -> Result<()> {
+fn refuse_an_unmounted_disk(mount: Option<&Path>, commands: &Commands) -> Result<()> {
     match mount {
         Some(mount) if !crate::perms::is_a_mount(mount) => Err(Error::refused(
             format!("the backup disk is not mounted at {}", mount.display()),
-            "mount it and run this again. If archives should go somewhere else, run `rad backup \
-             schedule` with a new --output",
+            format!(
+                "mount it and run this again. If archives should go somewhere else, run `{}` with a \
+                 new --output",
+                commands.rad_backup("schedule")
+            ),
         )),
         _ => Ok(()),
     }
@@ -230,6 +235,7 @@ mod tests {
             &now,
             &Encryption::Plaintext,
             false,
+            &Commands::default(),
         )
         .expect("a directory is a destination");
         match destination {
@@ -293,15 +299,31 @@ mod tests {
 
         // A terminal keeps the bytes in scrollback, so the archive never goes there.
         // `matches!` avoids needing Debug on Destination.
-        let refused = prepare(&args, &identity, None, &now, &Encryption::Plaintext, true);
+        let refused = prepare(
+            &args,
+            &identity,
+            None,
+            &now,
+            &Encryption::Plaintext,
+            true,
+            &Commands::default(),
+        );
         assert!(
             matches!(refused, Err(Error::Refused { .. })),
             "a terminal should be refused"
         );
 
         // A pipe or a redirect is the whole point of --stdout and must keep working
-        let allowed = prepare(&args, &identity, None, &now, &Encryption::Plaintext, false)
-            .expect("a pipe is a destination");
+        let allowed = prepare(
+            &args,
+            &identity,
+            None,
+            &now,
+            &Encryption::Plaintext,
+            false,
+            &Commands::default(),
+        )
+        .expect("a pipe is a destination");
         assert!(matches!(allowed, Destination::Stdout));
     }
 

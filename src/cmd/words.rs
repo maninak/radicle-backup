@@ -110,8 +110,10 @@ pub fn restore(ctx: &Ctx, alias: Option<&str>) -> Result<()> {
         "your key and alias are restored. Run `{}` to reconnect to the network",
         crate::cmd::rad_command(ctx, "node start")
     ));
-    ctx.term
-        .detail("to get your repositories back, run `rad clone <rid>` for each one");
+    ctx.term.detail(&format!(
+        "to get your repositories back, run `{}` for each one",
+        crate::cmd::rad_command(ctx, "clone <rid>")
+    ));
     ctx.term.detail(
         "for a private one add `--seed <nid>` of a node allowed to have it, so no other learns its id",
     );

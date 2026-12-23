@@ -136,8 +136,9 @@ pub enum Error {
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 
+    /// On one line, because SQLite quotes names from the database, which can be an archive's.
     #[cfg(feature = "cli")]
-    #[error("{0}")]
+    #[error("{}", crate::manifest::on_one_line(&.0.to_string()))]
     Sqlite(#[from] rusqlite::Error),
 
     #[error("{0}")]

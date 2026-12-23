@@ -44,7 +44,7 @@ static OF_THIS_RUN: OnceLock<Term> = OnceLock::new();
 pub fn warn_without_a_term(text: &str) {
     match OF_THIS_RUN.get() {
         Some(term) => term.warn(text),
-        None => eprintln!("! {}", visible(text)),
+        None => eprintln!("! {}", visible_lines(text)),
     }
 }
 
@@ -166,7 +166,7 @@ impl Term {
     }
 
     pub fn fail(&self, text: &str) {
-        self.always(&self.marked(Mark::Fail, &visible(text)));
+        self.always(&self.marked(Mark::Fail, &visible_lines(text)));
     }
 
     /// The error that ends a run. Its first line says what happened, and the ones after it
@@ -180,7 +180,7 @@ impl Term {
     }
 
     pub fn warn(&self, text: &str) {
-        self.always(&self.marked(Mark::Warn, &visible(text)));
+        self.always(&self.marked(Mark::Warn, &visible_lines(text)));
     }
 
     /// The line that says how the whole run came out. `--quiet` drops it only when all is well.
@@ -193,7 +193,7 @@ impl Term {
         let topic = self.bold(&format!("{topic}:"));
         self.unless_fine(
             mark,
-            &self.marked(mark, &format!("{topic} {}", visible(found))),
+            &self.marked(mark, &format!("{topic} {}", visible_lines(found))),
         );
     }
 
@@ -206,12 +206,12 @@ impl Term {
 
     /// What fixes the finding above, in the colour of a command when it is one.
     pub fn remedy(&self, mark: Mark, fix: &str) {
-        let is_command = ["rad ", "journalctl "]
+        let is_command = ["rad ", "RAD_HOME=", "journalctl "]
             .iter()
             .any(|program| fix.starts_with(program));
-        let fix = visible(fix);
+        let fix = visible_lines(fix);
         match (mark, is_command) {
-            (Mark::Ok | Mark::Step, _) => self.hint(&format!("--> {fix}")),
+            (Mark::Ok | Mark::Step, _) => self.narrate(&self.dim(&format!("  --> {fix}"))),
             (_, true) => self.always(&format!("  --> {}", self.paint("36", &fix))),
             (_, false) => self.always(&format!("  --> {fix}")),
         }
@@ -296,7 +296,7 @@ impl Term {
     /// The lines under a `warn` or a `fail` that say what it means and what to do next. Never
     /// swallowed by `--quiet`, and not dim, because the user has to act on them.
     pub fn detail(&self, text: &str) {
-        self.always(&format!("  {}", visible(text)));
+        self.always(&format!("  {}", visible_lines(text)));
     }
 
     pub fn blank(&self) {
@@ -346,7 +346,11 @@ impl Term {
         let mut spelled = String::new();
         for c in serde_json::to_string_pretty(value)?.chars() {
             match c {
-                '\u{7f}'..='\u{9f}' => spelled.push_str(&format!("\\u{:04x}", u32::from(c))),
+                c if ('\u{7f}'..='\u{9f}').contains(&c) || is_unseen(c) => {
+                    for unit in c.encode_utf16(&mut [0; 2]) {
+                        spelled.push_str(&format!("\\u{unit:04x}"));
+                    }
+                }
                 c => spelled.push(c),
             }
         }
@@ -378,38 +382,57 @@ impl Term {
     }
 }
 
-/// Text as a terminal can show it without obeying it.
+/// Text as a terminal can show it without obeying it, on one line.
 ///
 /// Names and errors can come from an archive or another node. A control character in one could
-/// repaint what was printed, so each is spelled out. A new line stays, because what git and rad
-/// say has several, and is indented so that it reads as the rest of the line above it.
+/// repaint what was printed, and a line break could add a line that reads as ours.
 pub fn visible(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\n' => shown.push_str("\n    "),
-            '\t' => shown.push(c),
-            c if c.is_control() => shown.extend(c.escape_default()),
+            '\n' | '\t' => shown.push(' '),
+            c if c.is_control() || is_unseen(c) => shown.extend(c.escape_default()),
             c => shown.push(c),
         }
     }
     shown
 }
 
-/// A name as it is shown in a column, on one line whatever it contains.
-fn on_one_line(name: &str) -> String {
-    visible(&name.replace(['\n', '\t'], " "))
+/// [`visible`] for our own sentences and what git and rad say, which can have several lines.
+///
+/// A name goes into one of these only through [`visible`] or `RepoRecord::display_name`, because
+/// a line break in it would survive here.
+fn visible_lines(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(visible).collect();
+    lines.join("\n    ")
+}
+
+/// Whether a character takes no room of its own, or turns the direction of the text around it.
+///
+/// The two joiners, U+200C and U+200D, are left out, because Persian words and emoji need them.
+fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn padded(name: &str, width: usize) -> String {
-    format!("{:width$}", on_one_line(name))
+    format!("{:width$}", visible(name))
 }
 
 /// The width of the column that holds all of `names`.
-pub fn column_of<'a>(names: impl IntoIterator<Item = &'a str>) -> usize {
-    let widths = names
-        .into_iter()
-        .map(|name| on_one_line(name).chars().count());
+pub fn column_of(names: impl IntoIterator<Item = impl AsRef<str>>) -> usize {
+    let names = names.into_iter();
+    let widths = names.map(|name| visible(name.as_ref()).chars().count());
     widths.max().unwrap_or(0)
 }
 
@@ -472,18 +495,55 @@ pub fn is_or_are(n: usize) -> &'static str {
     if n == 1 { "is" } else { "are" }
 }
 
-/// Quotes `text` as one word for a POSIX shell.
+/// Quotes `text` as one word for the shells of this system.
 pub fn shell_quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    match cfg!(windows) {
+        true => windows_quoted(text),
+        false => format!("'{}'", text.replace('\'', "'\\''")),
+    }
 }
 
 /// Quotes `text` as one shell word when it needs quoting, so a command pastes as printed.
 pub fn shell_word(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
-    match text.chars().all(plain) && !text.is_empty() {
+    let is_bare = match cfg!(windows) {
+        true => is_bare_on_windows(text),
+        false => {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
+            text.chars().all(plain) && !text.is_empty()
+        }
+    };
+    match is_bare {
         true => text.to_string(),
         false => shell_quoted(text),
     }
+}
+
+/// Whether cmd.exe and PowerShell both take `text` as it is.
+fn is_bare_on_windows(text: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/\\._-+=:~".contains(c);
+    text.chars().all(plain) && !text.is_empty() && !text.starts_with('~')
+}
+
+/// Double quotes, the only ones cmd.exe knows.
+///
+/// PowerShell reads `$` and the backtick inside them, so those are escaped its way. cmd.exe then
+/// shows the escape as it is and names a file that is not there, and it replaces a `%NAME%` it
+/// knows. No spelling of those three is right in both shells.
+fn windows_quoted(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push('"'),
+            '$' | '`' | '\u{201c}'..='\u{201e}' => quoted.push('`'),
+            _ => {}
+        }
+        quoted.push(c);
+    }
+    // A program reads a backslash before the closing quote as an escaped quote
+    let trailing = text.chars().rev().take_while(|c| *c == '\\').count();
+    quoted.extend(std::iter::repeat_n('\\', trailing));
+    quoted.push('"');
+    quoted
 }
 
 /// Whole days between two instants, negative when `from` is ahead of `to`.
@@ -515,6 +575,26 @@ mod tests {
         assert_eq!(days_ago(-36), "at a time in the future");
         assert_eq!(days_ago(0), "today");
         assert_eq!(days_ago(2), "2 days ago");
+    }
+
+    #[test]
+    fn a_windows_path_pastes_into_both_of_its_shells() {
+        let path = r"C:\Users\RUNNER~1\AppData\radicle.tar.zst";
+        assert!(is_bare_on_windows(path));
+        for needs_quotes in [
+            "",
+            "~",
+            r"C:\My files",
+            "a,b",
+            "a&b",
+            "100%",
+            "$HOME",
+            "(x)",
+        ] {
+            assert!(!is_bare_on_windows(needs_quotes), "{needs_quotes}");
+        }
+        assert_eq!(windows_quoted(r"C:\My files\"), r#""C:\My files\\""#);
+        assert_eq!(windows_quoted("a$(b)`c\"&d"), "\"a`$(b)``c\"\"&d\"");
     }
 
     #[test]

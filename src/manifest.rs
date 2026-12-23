@@ -1,5 +1,6 @@
 //! The archive manifest, a wire format read by builds of this tool that did not write it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,15 @@ pub const RESTORE_SCRIPT_ENTRY: &str = "restore.sh";
 pub fn is_identifier(value: &str) -> bool {
     let bare = value.strip_prefix("rad:").unwrap_or(value);
     !bare.is_empty() && bare.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Text from an archive for one of our own messages, which can have several lines. A line break
+/// in the text would add a line that reads as ours.
+pub(crate) fn on_one_line(text: &str) -> Cow<'_, str> {
+    match text.contains('\n') {
+        true => Cow::Owned(text.replace('\n', " ")),
+        false => Cow::Borrowed(text),
+    }
 }
 
 /// How much of a home an archive holds.
@@ -284,8 +294,9 @@ pub struct RepoRecord {
 }
 
 impl RepoRecord {
-    pub fn display_name(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.rid)
+    /// The name, or the id of one without a name, on one line.
+    pub fn display_name(&self) -> Cow<'_, str> {
+        on_one_line(self.name.as_deref().unwrap_or(&self.rid))
     }
 
     pub fn is_private(&self) -> bool {

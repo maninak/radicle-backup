@@ -102,7 +102,7 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
             Ok(Completeness::Incomplete(_))
         );
         if !missing.is_empty() {
-            let names: Vec<&str> = missing.iter().map(|repo| repo.display_name()).collect();
+            let names: Vec<_> = missing.iter().map(|repo| repo.display_name()).collect();
             term.warn(&format!(
                 "{} missing from this archive: {}",
                 term::count(names.len(), "repository is", "repositories are"),
@@ -257,7 +257,7 @@ fn check_unpacked_home(
                 problems.push(format!(
                     "the public key in the archive is {}, but the archive's record names {}",
                     identity.did(),
-                    manifest.identity.did
+                    term::visible(&manifest.identity.did)
                 ));
             }
         }

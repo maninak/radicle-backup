@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::manifest::on_one_line;
 
 // Backup pages per step and the pause between steps, small enough that a busy node keeps its
 // lock turns and large enough that tens of megabytes copy in seconds
@@ -16,7 +17,7 @@ const BACKUP_PAGES_PER_STEP: std::ffi::c_int = 256;
 const BACKUP_PAUSE: Duration = Duration::from_millis(25);
 
 /// A seeding policy row, naming a repository, its scope and whether it is allowed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeedingPolicy {
     pub rid: String,
     pub scope: String,
@@ -24,7 +25,7 @@ pub struct SeedingPolicy {
 }
 
 /// A following policy row, naming a peer, its local alias and whether it is allowed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowingPolicy {
     pub nid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,7 +37,7 @@ pub struct FollowingPolicy {
 ///
 /// A restore into a Radicle whose schema has changed replays these one `rad seed` or
 /// `rad follow` at a time.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policies {
     pub seeding: Vec<SeedingPolicy>,
     pub following: Vec<FollowingPolicy>,
@@ -234,7 +235,10 @@ fn open_read_only(path: &Path) -> Result<Connection> {
     db.query_row("select count(*) from sqlite_schema", [], |_| Ok(()))
         .map_err(|e| Error::Malformed {
             path: path.to_path_buf(),
-            reason: format!("this database could not be read: {e}"),
+            reason: format!(
+                "this database could not be read: {}",
+                on_one_line(&e.to_string())
+            ),
         })?;
     Ok(db)
 }
@@ -285,7 +289,7 @@ fn record_schema_drift(path: &Path, wanted: &'static str, e: &rusqlite::Error) {
         drift.push(SchemaDrift {
             path: path.to_path_buf(),
             wanted,
-            reason: e.to_string(),
+            reason: on_one_line(&e.to_string()).into_owned(),
         });
     }
 }

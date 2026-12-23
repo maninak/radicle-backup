@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use crate::cli::{Create, Migrate, TierArg, Verify};
-use crate::cmd::{Ctx, backup, move_code, verify};
+use crate::cmd::{Ctx, backup, move_code, rad_backup_command, rad_command, verify};
 use crate::crypt::{ARCHIVE_PASSPHRASE_ENV, MOVE_WORK_FACTOR};
 use crate::error::{Error, Result};
 use crate::move_code::MoveCode;
@@ -46,7 +46,10 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
                 ),
                 None => Error::refused(
                     "your node is running",
-                    "run `rad node stop`, then run the move again",
+                    format!(
+                        "run `{}`, then run the move again",
+                        rad_command(ctx, "node stop")
+                    ),
                 ),
             },
         });
@@ -122,7 +125,7 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
         ctx.term.warn(
             "the backup timer on this machine has no key to back up now. To turn it off, run:",
         );
-        ctx.term.command("rad backup schedule --off");
+        ctx.term.command(&rad_backup_command(ctx, "schedule --off"));
     }
 
     ctx.term.blank();
@@ -166,17 +169,19 @@ pub fn run(ctx: &Ctx, args: &Migrate) -> Result<()> {
     if let Some(code) = &code {
         ctx.term.blank();
         ctx.term.headline("the move code");
-        ctx.term.hint(
-            "only this code opens the archive. `rad backup move-code` shows it again on this \
-             machine",
-        );
+        ctx.term.hint(&format!(
+            "only this code opens the archive. `{}` shows it again on this machine",
+            rad_backup_command(ctx, "move-code")
+        ));
         ctx.term.blank();
         // The key is retired and the code is kept, so a failed print fails nothing: the move
         // is done, and the line below says where the code is
         if let Err(e) = move_code::show(ctx, code) {
             ctx.term.warn(&format!("could not print the code: {e}"));
-            ctx.term
-                .detail("run `rad backup move-code` to see it. The move itself finished");
+            ctx.term.detail(&format!(
+                "run `{}` to see it. The move itself finished",
+                rad_backup_command(ctx, "move-code")
+            ));
         }
     }
     Ok(())
@@ -382,7 +387,10 @@ fn require_an_identity_this_move_can_take(ctx: &Ctx) -> Result<()> {
         None => "the key on this machine was retired by a move".to_string(),
     };
     let remedy = match kept {
-        Some(_) => "`rad backup move-code` shows the code that opens its archive".to_string(),
+        Some(_) => format!(
+            "`{}` shows the code that opens its archive",
+            rad_backup_command(ctx, "move-code")
+        ),
         None => format!(
             "{RETIRED_NOTE} in {} says how to put it back",
             ctx.home.keys_dir().display()

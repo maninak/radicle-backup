@@ -2,7 +2,7 @@
 
 use crate::archives::{self, Archive};
 use crate::cli::Ls;
-use crate::cmd::{Ctx, archive_dir_from_env};
+use crate::cmd::{Ctx, archive_dir_from_env, rad_backup_command};
 use crate::error::Result;
 use crate::key::Identity;
 use crate::state;
@@ -65,7 +65,10 @@ pub fn run(ctx: &Ctx, args: &Ls) -> Result<()> {
             identity.did(),
             directory.display()
         ));
-        ctx.term.hint("create one with `rad backup`");
+        ctx.term.hint(&format!(
+            "create one with `{}`",
+            rad_backup_command(ctx, "")
+        ));
         return Ok(());
     }
 
@@ -96,8 +99,10 @@ pub fn run(ctx: &Ctx, args: &Ls) -> Result<()> {
     }
     if present.iter().any(|archive| is_recorded(archive, record)) {
         ctx.term.blank();
-        ctx.term
-            .hint("* your last archive, which `rad backup diff` compares against");
+        ctx.term.hint(&format!(
+            "* your last archive, which `{}` compares against",
+            rad_backup_command(ctx, "diff")
+        ));
     }
     Ok(())
 }

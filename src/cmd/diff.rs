@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cmd::Ctx;
+use crate::cmd::{Ctx, rad_backup_command};
 use crate::db;
 use crate::error::{EXIT_CHECKS_FAILED, Error, Result};
 use crate::git::Git;
@@ -110,7 +110,10 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                 "there is no archive of this identity to compare against"
             }
         };
-        return Err(Error::refused(why, "take one with `rad backup`"));
+        return Err(Error::refused(
+            why,
+            format!("take one with `{}`", rad_backup_command(ctx, "")),
+        ));
     };
 
     let git = Git::new();
@@ -154,7 +157,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
         .collect();
     // The JSON report lists moved repositories by rid, and the terminal lines by name
     let moved_rids: Vec<&String> = moved.iter().map(|repo| &repo.rid).collect();
-    let moved_names: Vec<&str> = moved.iter().map(|repo| repo.display_name()).collect();
+    let moved_names: Vec<_> = moved.iter().map(|repo| repo.display_name()).collect();
 
     let policies_now = state::PolicySets::of(&policies);
     let policy_changes = record
@@ -233,7 +236,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                 )
             ));
             for repo in &not_archived {
-                term.detail(repo.display_name());
+                term.detail(&repo.display_name());
             }
         } else if record.is_incomplete {
             term.warn("that archive lacks a repository it was meant to have");
@@ -281,7 +284,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                 .and_then(|policy| policy.alias.as_deref())
                 .filter(|alias| !alias.is_empty());
             match alias {
-                Some(alias) => format!("{alias} ({nid})"),
+                Some(alias) => format!("{} ({nid})", term::visible(alias)),
                 None => nid.to_string(),
             }
         };
@@ -310,16 +313,20 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                     ));
                 }
                 if record.seeded + record.followed > 0 {
-                    term.hint(
+                    term.hint(&format!(
                         "the last archive only counted your policies. After your next backup, \
-                         `rad backup diff` names each change.",
-                    );
+                         `{}` names each change.",
+                        rad_backup_command(ctx, "diff")
+                    ));
                 }
             }
         }
         if drifted || !is_sound {
             term.blank();
-            term.detail("take a fresh archive: rad backup");
+            term.detail(&format!(
+                "take a fresh archive: {}",
+                rad_backup_command(ctx, "")
+            ));
         }
     }
 
