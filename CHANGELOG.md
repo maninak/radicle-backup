@@ -2,15 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-23
 
 ### Upgrading
 
-- If your timer writes to a disk of its own, mount that disk and run `rad backup schedule` again with the same options. A run then fails when the disk is not mounted. If you wrote or edited `~/.config/rad-backup/env` yourself, add `RAD_BACKUP_MOUNT=<mount point>` to it instead, because `schedule` replaces that file.
-- If your `config.json` names no node, as a new one from `rad` 1.10.3 or later does, add your seeds to `preferredSeeds` and take a new backup. `restore` asks only the nodes in the archive's config.
-- If cron or a timer runs `backup --stop-node` and your key has a passphrase, set `RAD_PASSPHRASE` for that job. Without it, the run now stops before any backup.
-- A backup's working files are now beside the Radicle home. If that disk has little room or cannot be written to, set `RAD_BACKUP_TEMP_DIR` to a folder on another disk. Its files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick. `schedule` does not save it, so for a timer run `systemctl --user edit rad-backup.service` and add `Environment="RAD_BACKUP_TEMP_DIR=<folder>"` under `[Service]`.
-- If a script runs `restore`, set `RAD_PASSPHRASE` when the key has a passphrase. `restore` now also exits `3` when it could not check a repository, which includes every private repository you shared with nobody, and `--no-sync` exits `3` when the archive has repositories. In `--json`, `aheadOfAStaleRecord` and the `standingId` `ahead-of-a-stale-record` are gone (read `ahead`), and `newer-copy-restored` is a new `standingId`.
+- If your scheduled backups go to a separate disk, mount it and run `rad backup schedule` again with the same options. Until you do, a run without that disk still writes into a plain folder on your main disk and passes for a backup.
+- If a cron job or your own timer runs `backup --stop-node` and your key has a passphrase, set `RAD_PASSPHRASE` for it. Without it, the job now stops before it takes a backup.
 
 ### Added
 
