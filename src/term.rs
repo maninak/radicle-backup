@@ -10,6 +10,16 @@ pub enum Verbosity {
     Normal,
 }
 
+/// How a repository or a whole run came out, as the sign in front of its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// A step, or a repository nothing has to be done about.
+    Step,
+    Ok,
+    Warn,
+    Fail,
+}
+
 pub struct Term {
     uses_colour: bool,
     /// Whether stderr is a terminal, where a picture in block characters can be seen. In a
@@ -90,20 +100,87 @@ impl Term {
         self.narrate(&self.bold(&visible(text)));
     }
 
+    fn marked(&self, mark: Mark, text: &str) -> String {
+        let sign = match mark {
+            Mark::Step => self.dim("·"),
+            Mark::Ok => self.paint("32", "✓"),
+            Mark::Warn => self.paint("33", "!"),
+            Mark::Fail => self.paint("31", "✗"),
+        };
+        format!("{sign} {text}")
+    }
+
     pub fn step(&self, text: &str) {
-        self.narrate(&format!("{} {}", self.dim("·"), visible(text)));
+        self.narrate(&self.marked(Mark::Step, &visible(text)));
     }
 
     pub fn ok(&self, text: &str) {
-        self.narrate(&format!("{} {}", self.paint("32", "✓"), visible(text)));
+        self.narrate(&self.marked(Mark::Ok, &visible(text)));
     }
 
     pub fn fail(&self, text: &str) {
-        self.always(&format!("{} {}", self.paint("31", "✗"), visible(text)));
+        self.always(&self.marked(Mark::Fail, &visible(text)));
     }
 
     pub fn warn(&self, text: &str) {
-        self.always(&format!("{} {}", self.paint("33", "!"), visible(text)));
+        self.always(&self.marked(Mark::Warn, &visible(text)));
+    }
+
+    /// The line that says how the whole run came out. `--quiet` drops it only when all is well.
+    pub fn closing(&self, mark: Mark, text: &str) {
+        let line = self.marked(mark, &self.bold(&visible(text)));
+        match mark {
+            Mark::Step | Mark::Ok => self.narrate(&line),
+            Mark::Warn | Mark::Fail => self.always(&line),
+        }
+    }
+
+    /// What happened to one repository, in a column of its own. `--quiet` drops it, because the
+    /// closing report names every repository that needs the user.
+    pub fn row(&self, mark: Mark, name: &str, width: usize, what_happened: &str) {
+        let name = padded(name, width);
+        let what_happened = visible(what_happened);
+        self.narrate(&format!(
+            "  {}",
+            self.marked(mark, &format!("{name}   {what_happened}"))
+        ));
+    }
+
+    /// One entry of a list under a `warn` or a `fail`.
+    pub fn item(&self, text: &str) {
+        self.always(&format!("    {}", visible(text)));
+    }
+
+    /// One entry of a list under an `ok` or a `step`, which `--quiet` drops with it.
+    pub fn passing_item(&self, text: &str) {
+        self.narrate(&format!("    {}", visible(text)));
+    }
+
+    /// Entries of a list in two columns, a name and its id. One without a name shows the id alone.
+    pub fn named_item(&self, name: &str, width: usize, id: &str) {
+        match name == id {
+            true => self.item(id),
+            false => self.always(&format!("    {}  {}", padded(name, width), visible(id))),
+        }
+    }
+
+    /// Why the entry above is in the list, in our own words.
+    pub fn reason(&self, why: &str) {
+        for line in why.lines() {
+            self.always(&self.dim(&format!("      {}", visible(line))));
+        }
+    }
+
+    /// What another program said about the entry above, each line with the program's name.
+    pub fn quote(&self, program: &str, said: &str) {
+        for line in said.lines() {
+            self.reason(&format!("{program}: {line}"));
+        }
+    }
+
+    /// A command to run, alone on its line so that it can be copied.
+    pub fn command(&self, command: &str) {
+        self.always(&format!("    {}", self.paint("36", &visible(command))));
     }
 
     /// Marks a question that could not be answered, apart from the neutral `·` of a check that
@@ -117,10 +194,10 @@ impl Term {
         self.narrate(&self.dim(&format!("  {}", visible(text))));
     }
 
-    /// The lines under a `warn` or a `fail` that say which repositories are at risk, what to
-    /// run next or where to look. Printed like a hint and never swallowed by `--quiet`.
+    /// The lines under a `warn` or a `fail` that say what it means and what to do next. Never
+    /// swallowed by `--quiet`, and not dim, because the user has to act on them.
     pub fn detail(&self, text: &str) {
-        self.always(&self.dim(&format!("  {}", visible(text))));
+        self.always(&format!("  {}", visible(text)));
     }
 
     pub fn blank(&self) {
@@ -220,6 +297,23 @@ pub fn visible(text: &str) -> String {
     shown
 }
 
+/// A name as it is shown in a column, on one line whatever it contains.
+fn on_one_line(name: &str) -> String {
+    visible(&name.replace(['\n', '\t'], " "))
+}
+
+fn padded(name: &str, width: usize) -> String {
+    format!("{:width$}", on_one_line(name))
+}
+
+/// The width of the column that holds all of `names`.
+pub fn column_of<'a>(names: impl IntoIterator<Item = &'a str>) -> usize {
+    let widths = names
+        .into_iter()
+        .map(|name| on_one_line(name).chars().count());
+    widths.max().unwrap_or(0)
+}
+
 /// Renders a byte count in the largest binary unit that keeps a whole part.
 pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -260,6 +354,18 @@ pub fn shortlist<S: AsRef<str>>(ids: impl IntoIterator<Item = S>) -> String {
         0 => named,
         rest => format!("{named}, and {rest} more"),
     }
+}
+
+/// The first five of a list, and a last line that counts the rest.
+pub fn first_few(lines: impl IntoIterator<Item = String>) -> Vec<String> {
+    const NAMED: usize = 5;
+    let mut lines: Vec<String> = lines.into_iter().collect();
+    let rest = lines.len().saturating_sub(NAMED);
+    if rest > 0 {
+        lines.truncate(NAMED);
+        lines.push(format!("and {rest} more"));
+    }
+    lines
 }
 
 /// The verb that agrees with a count, so no line reads "1 of 3 are in no archive".

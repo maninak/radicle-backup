@@ -19,7 +19,7 @@ use crate::network::{self, Copy, Fetched, Place, Question, Standing};
 use crate::perms::{copy_doc, copy_secret, set_dir_owner_only};
 use crate::rad::{Cached, Rad};
 use crate::state;
-use crate::term::{self, shell_quoted};
+use crate::term::{self, Mark, shell_quoted};
 use zeroize::Zeroizing;
 
 /// Asks whether to restore through a link at one of the home's own directories, and returns
@@ -801,6 +801,8 @@ struct Restored {
     /// Repositories the archive included that are not in the home now. Tracked explicitly, so a
     /// restore that lost one cannot report success.
     dropped: Vec<String>,
+    /// Why each of those could not be restored
+    why_dropped: BTreeMap<String, String>,
     /// Repository id and file of each copy kept beside the home's storage
     kept: Vec<(String, PathBuf)>,
     /// Restored repositories with a copy that should have been kept and was not
@@ -813,8 +815,9 @@ struct Restored {
 
 impl Restored {
     /// Records a repository this run could not restore.
-    fn drop_one(&mut self, ctx: &Ctx, rid: &str, planned: Option<&Plan>) {
+    fn drop_one(&mut self, ctx: &Ctx, rid: &str, planned: Option<&Plan>, why: &str) {
         self.dropped.push(rid.to_string());
+        self.why_dropped.insert(rid.to_string(), why.to_string());
         if ctx.home.repository_path(rid).exists() {
             if planned.is_some_and(|plan| plan.standing == Standing::Split) {
                 self.split.insert(rid.to_string());
@@ -888,7 +891,7 @@ fn restore_repositories(
             .detail("install git, then run this restore again with --force");
         let mut restored = Restored::default();
         for repo in carried {
-            restored.drop_one(ctx, &repo.rid, None);
+            restored.drop_one(ctx, &repo.rid, None, "git is not on PATH");
         }
         return Ok(restored);
     }
@@ -911,6 +914,7 @@ fn restore_repositories(
         term::count(carried.len(), "repository", "repositories")
     ));
 
+    let width = term::column_of(carried.iter().map(|repo| repo.display_name()));
     let mut restored = Restored::default();
     for repo in carried {
         match restore_as_planned(repo, plans, &mut restored) {
@@ -919,10 +923,15 @@ fn restore_repositories(
                 restored.repos.push(repo.clone());
             }
             Err(e) => {
-                ctx.term
-                    .fail(&format!("{} could not be restored", repo.display_name()));
-                ctx.term.detail(&e.to_string());
-                restored.drop_one(ctx, &repo.rid, plans.by_rid.get(&repo.rid));
+                let failed = "could not be restored";
+                // The closing report gives the reason, and a JSON report has no room for it
+                if ctx.global.json {
+                    ctx.term.fail(&format!("{} {failed}", repo.display_name()));
+                    ctx.term.detail(&e.to_string());
+                } else {
+                    ctx.term.row(Mark::Fail, repo.display_name(), width, failed);
+                }
+                restored.drop_one(ctx, &repo.rid, plans.by_rid.get(&repo.rid), &e.to_string());
             }
         }
     }
@@ -1240,24 +1249,71 @@ fn plan_repositories<'a>(
     }
 
     match wanted {
-        NetworkCheck::Declined => ctx
+        // The closing report says so, and a JSON report has no closing line
+        NetworkCheck::Declined if ctx.global.json => ctx
             .term
             .warn("--no-sync: nothing was compared with the network"),
+        NetworkCheck::Declined => {}
         // One the user had no work in is asked about too, because that holds only until the day
         // the archive was taken
         NetworkCheck::Wanted => {
-            if let Some(fetched) = network::fetch(ctx, staging, scratch.path(), node_id, &carried)?
-            {
-                plans.fetched = fetched;
-            }
+            plans.fetched = network::fetch(ctx, staging, scratch.path(), node_id, &carried)?;
         }
     }
+    let width = term::column_of(carried.iter().map(|repo| repo.display_name()));
     for repo in carried {
         let held = plans.comparison.held(repo);
         let plan = plans.comparison.plan(repo, held, &plans.fetched);
+        if plans.fetched.is_any_contacted() {
+            let (mark, came) = what_came(repo, &plan, &plans.fetched);
+            ctx.term.row(mark, repo.display_name(), width, &came);
+        }
         plans.by_rid.insert(repo.rid.clone(), plan);
     }
     Ok(plans)
+}
+
+/// What the nodes handed over of one repository, and how that compares, for its row.
+fn what_came(repo: &RepoRecord, plan: &Plan, fetched: &Fetched) -> (Mark, String) {
+    let rid = repo.rid.as_str();
+    let mark = match plan.standing {
+        Standing::Split => Mark::Fail,
+        Standing::Ahead | Standing::NotChecked => Mark::Warn,
+        Standing::NothingSaysOtherwise | Standing::NewerCopy | Standing::NothingToCompare => {
+            Mark::Step
+        }
+    };
+    if fetched.is_withheld(rid) {
+        return (mark, "no node was asked".to_string());
+    }
+    let (times, failed) = (fetched.times_fetched(rid), fetched.failed_about(rid).len());
+    if let (0, Some(failure)) = (times, fetched.shared_failure(rid)) {
+        return (mark, format!("could not fetch: {}", failure.why));
+    }
+    let mut came = match times {
+        0 => "fetched from no node".to_string(),
+        _ => format!("fetched from {}", term::count(times, "node", "nodes")),
+    };
+    if failed > 0 {
+        came.push_str(&format!(
+            ". {} failed",
+            term::count(failed, "node", "nodes")
+        ));
+    }
+    came.push_str(match (plan.standing, &plan.source) {
+        (Standing::Split, _) => ". Your work has split into two histories",
+        (Standing::Ahead, _) => ". The archive or this home has work of yours that they lack",
+        (Standing::NewerCopy, Source::Home) => {
+            ". The copy in this home is newer than the archive's"
+        }
+        (Standing::NewerCopy, _) => ". Newer than the archive's copy",
+        (Standing::NotChecked, _) if fetched.is_answered(rid) && times > 0 => {
+            ". git could not compare every copy"
+        }
+        (Standing::NotChecked, _) if fetched.is_answered(rid) => ". Another node announces it",
+        _ => "",
+    });
+    (mark, came)
 }
 
 /// What planning one repository needs to know about the run.
@@ -1358,7 +1414,7 @@ impl Comparison<'_> {
             {
                 self.ctx.term.warn(&format!(
                     "git could not compare the copies of {}: {said}",
-                    repo.rid
+                    repo.display_name()
                 ));
             }
             Ok(answer)
@@ -1370,9 +1426,10 @@ impl Comparison<'_> {
         let choice = choice.unwrap_or_else(|e| {
             // `git` itself could not run. The first copy is the network's or the home's when
             // there is one, so nothing newer is written over.
-            self.ctx
-                .term
-                .warn(&format!("{} could not be compared: {e}", repo.rid));
+            self.ctx.term.warn(&format!(
+                "{} could not be compared: {e}",
+                repo.display_name()
+            ));
             network::Choice {
                 winner: 0,
                 standing: Standing::NotChecked,
@@ -1394,7 +1451,7 @@ impl Comparison<'_> {
                 }
                 Err(e) => self.ctx.term.warn(&format!(
                     "another node's copy of {} could not be kept: {e}",
-                    repo.rid
+                    repo.display_name()
                 )),
             }
         }
@@ -1718,10 +1775,102 @@ impl<'a> Verdict<'a> {
             .copied()
             .collect()
     }
+}
 
-    /// Whether the user can start the node as things are. Only this lets a restore exit 0.
-    fn is_ready(&self, dropped: &[String]) -> bool {
-        self.split.is_empty() && self.unchecked().is_empty() && dropped.is_empty()
+/// How a restore came out. The first line of its report, the mark there and the exit code all
+/// come from this one value, so none of them can say that all is well when another does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Repositories of the archive are not in the home, this many of so many
+    Short(usize, usize),
+    /// Repositories whose history has split
+    Split(usize),
+    /// `--no-sync` was given, so nothing was compared
+    NothingCompared,
+    /// Repositories to check before the node starts
+    Unchecked(usize),
+    /// Policies that did not come back
+    PoliciesMissed(usize),
+    PoliciesUnreadable,
+    Fine,
+}
+
+impl Outcome {
+    /// Picks the worst that applies. The groups under the closing line name the rest.
+    fn of(
+        restored: &Restored,
+        verdict: &Verdict,
+        wanted: NetworkCheck,
+        policies_missed: usize,
+        has_readable_policies: bool,
+    ) -> Self {
+        let (dropped, unchecked) = (restored.dropped.len(), verdict.unchecked().len());
+        // One whose network side could not be installed stands as not checked, not as split
+        let split = verdict.split.len() + restored.split.len();
+        if dropped > 0 {
+            Self::Short(dropped, dropped + restored.repos.len())
+        } else if split > 0 {
+            Self::Split(split)
+        } else if unchecked > 0 && wanted == NetworkCheck::Declined {
+            Self::NothingCompared
+        } else if unchecked > 0 {
+            Self::Unchecked(unchecked)
+        } else if policies_missed > 0 {
+            Self::PoliciesMissed(policies_missed)
+        } else if !has_readable_policies {
+            Self::PoliciesUnreadable
+        } else {
+            Self::Fine
+        }
+    }
+
+    fn mark(self) -> Mark {
+        match self {
+            Self::Short(..) | Self::Split(_) => Mark::Fail,
+            Self::NothingCompared
+            | Self::Unchecked(_)
+            | Self::PoliciesMissed(_)
+            | Self::PoliciesUnreadable => Mark::Warn,
+            Self::Fine => Mark::Ok,
+        }
+    }
+
+    fn exit_code(self) -> std::process::ExitCode {
+        match self.mark() {
+            Mark::Ok => std::process::ExitCode::SUCCESS,
+            _ => std::process::ExitCode::from(EXIT_CHECKS_FAILED),
+        }
+    }
+
+    /// The closing line, where `restored` says what was restored and where to.
+    fn line(self, restored: &str) -> String {
+        let repositories = |n| term::count(n, "repository", "repositories");
+        match self {
+            Self::Short(dropped, all) => {
+                format!("{restored} without {dropped} of {}.", repositories(all))
+            }
+            Self::Split(n) => format!(
+                "{restored}. Your work has split into two histories in {}.",
+                repositories(n)
+            ),
+            Self::NothingCompared => {
+                format!("{restored}. Nothing was compared with the network.")
+            }
+            Self::Unchecked(n) => format!(
+                "{restored}. Check {} before you start your node.",
+                repositories(n)
+            ),
+            Self::PoliciesMissed(n) => {
+                format!(
+                    "{restored} without {}.",
+                    term::count(n, "policy", "policies")
+                )
+            }
+            Self::PoliciesUnreadable => {
+                format!("{restored}. The policies in it could not be read.")
+            }
+            Self::Fine => restored.to_string(),
+        }
     }
 }
 
@@ -1734,7 +1883,6 @@ fn report(
     is_replayable: bool,
 ) -> Result<std::process::ExitCode> {
     let verdict = Verdict::of(restored);
-    let is_ready = verdict.is_ready(&restored.dropped);
     let unchecked = verdict.unchecked();
     let signed_on_start = signed_on_start(ctx, manifest, &unchecked);
     let policies = crate::db::read_policies(&ctx.home.policies_db());
@@ -1760,10 +1908,16 @@ fn report(
         standings,
         dropped,
         kept,
-        unkept: _,
-        outdated: _,
         split,
+        ..
     } = restored;
+    let outcome = Outcome::of(
+        restored,
+        &verdict,
+        plans.wanted,
+        policies_missed.len(),
+        policies.is_ok(),
+    );
 
     if ctx.global.json {
         if let Err(e) = &policies {
@@ -1801,89 +1955,108 @@ fn report(
                 .collect::<Vec<_>>(),
             "notRestored": dropped,
         }))?;
-    } else {
-        let term = &ctx.term;
-        term.blank();
-        term.ok(&format!(
+        return Ok(outcome.exit_code());
+    }
+
+    let term = &ctx.term;
+    let names = Names { term, manifest };
+    term.blank();
+    term.closing(
+        outcome.mark(),
+        &outcome.line(&format!(
             "restored {} into {}",
             manifest.identity.alias.as_deref().unwrap_or("unnamed"),
             ctx.home.path().display()
+        )),
+    );
+    term.hint(&format!("repositories: {}", repos.len()));
+    // Counted from the installed database, because the manifest's summary rides in every tier and
+    // `policies.db` only above `identity`
+    if let Ok(installed) = &policies {
+        term.hint(&format!(
+            "policies: seed {}, follow {}",
+            term::count(installed.seeded().count(), "repository", "repositories"),
+            term::count(installed.followed().count(), "node", "nodes")
         ));
-        // Counted from the installed database, because the manifest's summary rides in every
-        // tier and `policies.db` only above `identity`. Reported, never propagated, because
-        // the split warning, the dropped list and the exit code come after this line.
-        match &policies {
-            Ok(installed) => term.hint(&format!(
-                "{}, {} seeded and {} followed policies",
-                term::count(repos.len(), "repository", "repositories"),
-                installed.seeded().count(),
-                installed.followed().count()
-            )),
-            Err(e) => {
-                term.hint(&term::count(repos.len(), "repository", "repositories"));
-                say_unreadable(e);
-            }
-        }
-        report_comparison(ctx, manifest, plans, &verdict, restored);
-        if !to_download.is_empty() {
-            let node_id = &manifest.identity.node_id;
-            let (are, them, one_of_them) = match to_download.len() {
-                1 => ("is", "it", "it"),
-                _ => ("are", "them", "one of them"),
-            };
-            term.detail(&format!(
-                "{} you seed {are} not in this home, so your node will download {them}: {}",
-                term::count(to_download.len(), "repository", "repositories"),
-                term::shortlist(&to_download)
-            ));
-            term.detail(&format!(
-                "if you ever wrote in {one_of_them}, run `rad follow {node_id}` before you start \
-                 the node. Without that the download leaves your own work out, and your next push \
-                 there splits your history"
-            ));
-        }
-        if !dropped.is_empty() {
-            term.blank();
-            term.fail(&format!(
-                "{} from the archive could not be restored:",
-                term::count(dropped.len(), "repository", "repositories")
-            ));
-            for rid in dropped {
-                term.detail(rid);
-            }
-            term.detail(
-                "the archive was not changed. Fix the error named above, then run this restore \
-                 again with --force",
-            );
-        }
-        term.blank();
-        if !unchecked.is_empty() {
-            report_what_to_check(ctx, manifest, plans, &verdict, restored, &signed_on_start);
-        }
-        // The archive knows only that a node ran when it was taken, so the warning is
-        // conditional. Two nodes on one key split its history, so the stop comes first.
-        if manifest.node.was_running {
-            term.warn("if the machine this archive came from still runs its node, stop that node");
-        }
-        match (is_ready && policies.is_ok(), to_download.is_empty()) {
-            (true, true) => term.detail("start the node with `rad node start`"),
-            (true, false) => term.detail(
-                "run the `rad follow` command above if it applies, then start the node with `rad \
-                 node start`",
-            ),
-            (false, _) => {}
-        }
     }
+    if !dropped.is_empty() {
+        term.blank();
+        term.fail(&format!(
+            "{} from the archive could not be restored:",
+            term::count(dropped.len(), "repository", "repositories")
+        ));
+        let rids: Vec<&str> = dropped.iter().map(String::as_str).collect();
+        names.list(&rids, |rid| {
+            if let Some(why) = restored.why_dropped.get(rid) {
+                term.reason(why);
+            }
+        });
+        term.detail(
+            "the archive was not changed. Fix the error named above, then run this restore again \
+             with --force",
+        );
+    }
+    report_comparison(&names, plans, &verdict, restored, &signed_on_start);
+    // Reported, never propagated, because an error would skip the rest of the report
+    if let Err(e) = &policies {
+        term.blank();
+        say_unreadable(e);
+    }
+    if !to_download.is_empty() {
+        let (are, them, one_of_them) = match to_download.len() {
+            1 => ("is", "it", "it"),
+            _ => ("are", "them", "one of them"),
+        };
+        term.blank();
+        term.warn(&format!(
+            "{} you seed {are} not in this home, so your node will download {them}:",
+            term::count(to_download.len(), "repository", "repositories")
+        ));
+        for line in term::first_few(to_download.iter().map(|rid| names.with_id(rid))) {
+            term.item(&line);
+        }
+        term.detail(&format!(
+            "if you ever wrote in {one_of_them}, run this before you start your node:"
+        ));
+        term.command(&format!("rad follow {}", manifest.identity.node_id));
+        term.detail(
+            "without that the download leaves your own work out, and your next push there splits \
+             your history",
+        );
+    }
+    names.report_what_agrees(plans, &verdict);
 
-    // A policy the archive included and the home did not get fails the check too, and so does a
-    // database nothing can read, because no policy in it counts
-    Ok(
-        if is_ready && policies_missed.is_empty() && policies.is_ok() {
-            std::process::ExitCode::SUCCESS
-        } else {
-            std::process::ExitCode::from(EXIT_CHECKS_FAILED)
-        },
-    )
+    let can_start =
+        matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_)) && policies.is_ok();
+    // Without the home `rad` would start the node of the default one
+    let start_node = match &ctx.global.home {
+        Some(home) => format!(
+            "RAD_HOME={} rad node start",
+            term::shell_quoted(&home.display().to_string())
+        ),
+        None => "rad node start".to_string(),
+    };
+    // The archive knows only that a node ran when it was taken, so the warning is conditional.
+    // Two nodes on one key split its history, so the stop comes first.
+    if manifest.node.was_running {
+        term.blank();
+        term.warn(&format!(
+            "if the machine this archive came from still runs its node, stop it before you {}",
+            match can_start {
+                true => format!("run `{start_node}`"),
+                false => "start your node".to_string(),
+            }
+        ));
+    } else if can_start {
+        term.blank();
+        term.detail("to start your node, run:");
+        term.command(&start_node);
+    }
+    // The step after this report starts on its own
+    if !repos.is_empty() {
+        term.blank();
+    }
+    Ok(outcome.exit_code())
 }
 
 /// The seeded repositories a node will clone with this identity's own work left out.
@@ -1934,39 +2107,85 @@ fn signed_on_start<'a>(ctx: &Ctx, manifest: &Manifest, rids: &[&'a str]) -> Vec<
         .collect()
 }
 
-/// Prints how the restored repositories compare with what other nodes hold.
-fn report_comparison(
-    ctx: &Ctx,
-    manifest: &Manifest,
-    plans: &Plans,
-    verdict: &Verdict,
-    restored: &Restored,
-) {
-    let term = &ctx.term;
-    let kept = &restored.kept;
-    let count = |rids: &[&str]| term::count(rids.len(), "repository", "repositories");
-    let list = |rids: &[&str]| {
-        // One per line and never shortened, because the user has to act on each
-        for rid in rids {
-            term.detail(rid);
-        }
-    };
+/// Shows repositories by name, with the id beside a name that the user has to act on.
+struct Names<'a> {
+    term: &'a term::Term,
+    manifest: &'a Manifest,
+}
 
-    if !(verdict.agrees.is_empty() && verdict.newer.is_empty()) {
-        term.detail(&format!(
-            "{} compared with every copy the nodes in your config handed over. None has work of \
-             yours that is missing here",
+impl Names<'_> {
+    fn of<'b>(&'b self, rid: &'b str) -> &'b str {
+        let known = self.manifest.repos.iter().find(|repo| repo.rid == rid);
+        known.map_or(rid, RepoRecord::display_name)
+    }
+
+    fn with_id(&self, rid: &str) -> String {
+        match self.of(rid) {
+            name if name == rid => rid.to_string(),
+            name => format!("{name} ({rid})"),
+        }
+    }
+
+    /// Lists every one of `rids`, never shortened, because the user has to act on each.
+    fn list(&self, rids: &[&str], mut say_more: impl FnMut(&str)) {
+        let width = term::column_of(rids.iter().map(|rid| self.of(rid)));
+        for rid in rids {
+            self.term.named_item(self.of(rid), width, rid);
+            say_more(rid);
+        }
+    }
+
+    /// The words for `some` of the repositories a group lists.
+    fn some_of(&self, some: &[&str], listed: &[&str]) -> String {
+        match some.len() == listed.len() && some.len() > 1 {
+            true => "these repositories".to_string(),
+            false => term::shortlist(some.iter().map(|rid| self.of(rid))),
+        }
+    }
+
+    /// Prints the repositories that need nothing from the user.
+    fn report_what_agrees(&self, plans: &Plans, verdict: &Verdict) {
+        let term = self.term;
+        let list = |rids: &[&str]| {
+            for line in term::first_few(rids.iter().map(|rid| self.of(rid).to_string())) {
+                term.passing_item(&line);
+            }
+        };
+        let count = |rids: &[&str]| term::count(rids.len(), "repository", "repositories");
+        if !verdict.nothing_to_compare.is_empty() {
+            term.blank();
+            term.step(&format!(
+                "no node in your config handed over a copy of {}, so there was nothing to compare:",
+                count(&verdict.nothing_to_compare)
+            ));
+            list(&verdict.nothing_to_compare);
+        }
+        if !verdict.newer.is_empty() {
+            term.blank();
+            term.step(&format!(
+                "{} came back newer than in the archive, from the network or from this home:",
+                count(&verdict.newer)
+            ));
+            list(&verdict.newer);
+        }
+        let compared: Vec<&str> = [&verdict.agrees[..], &verdict.newer].concat();
+        if compared.is_empty() {
+            return;
+        }
+        term.blank();
+        term.ok(&format!(
+            "no copy from the nodes in your config has work of yours missing from {}:",
             term::count(
-                verdict.agrees.len() + verdict.newer.len(),
-                "repository was",
-                "repositories were"
+                compared.len(),
+                "restored repository",
+                "restored repositories"
             )
         ));
-        let compared: Vec<&str> = [&verdict.agrees[..], &verdict.newer].concat();
+        list(&compared);
         // The archive's allow list decides who may hear of one, and it may have grown since
-        let has_private = (manifest.repos.iter())
+        let has_private = (self.manifest.repos.iter())
             .any(|repo| repo.is_private() && compared.contains(&repo.rid.as_str()));
-        term.detail(&format!(
+        term.hint(&format!(
             "only the nodes in your config were asked{}, so a newer copy on any other node goes \
              unseen",
             match has_private {
@@ -1978,110 +2197,31 @@ fn report_comparison(
             .flat_map(|rid| plans.fetched.unasked_about(rid))
             .collect();
         if !others.is_empty() {
-            term.detail(&not_asked("your repositories", &others));
+            term.hint(&format!(
+                "these announce your repositories and were not asked, because your config does not \
+                 name them: {}",
+                term::shortlist(&others)
+            ));
         }
     }
-    if !verdict.newer.is_empty() {
-        term.step(&format!(
-            "{} came back newer than in the archive, from the network or from this home:",
-            count(&verdict.newer)
-        ));
-        // Dropped by `--quiet` with the line above, because nothing has to be done about them
-        for rid in &verdict.newer {
-            term.hint(rid);
-        }
-    }
-    if !verdict.nothing_to_compare.is_empty() {
-        term.hint(&format!(
-            "no node in your config handed over a copy of {}, so there was nothing to compare: {}",
-            count(&verdict.nothing_to_compare),
-            term::shortlist(&verdict.nothing_to_compare)
-        ));
-    }
-    if !verdict.not_checked.is_empty() {
-        term.warn(&format!(
-            "{} not checked:",
-            term::count(
-                verdict.not_checked.len(),
-                "repository was",
-                "repositories were"
-            )
-        ));
-        for rid in &verdict.not_checked {
-            let (silent, unasked) = (
-                plans.fetched.silent_about(rid),
-                plans.fetched.unasked_about(rid),
-            );
-            let is_dropped = restored.dropped.iter().any(|dropped| dropped == rid);
-            let is_unkept = restored.unkept.contains(*rid);
-            let is_outdated = restored.outdated.contains(*rid);
-            if restored.split.contains(*rid) {
-                term.detail(&format!(
-                    "{rid}: your work has split into two histories, and the network's side could \
-                     not be installed, so do not start the node on this one"
-                ));
-            } else if is_outdated && !is_dropped {
-                term.detail(&format!(
-                    "{rid}: the network's copy could not be installed, so do not start the node on \
-                     this one"
-                ));
-            }
-            if is_dropped {
-                term.detail(&format!(
-                    "{rid}: it could not be restored, and the copy already in this home may be \
-                     older than the archive's or the network's"
-                ));
-            }
-            if is_unkept {
-                term.detail(&format!(
-                    "{rid}: commits that the copy in this home does not have could not be kept aside"
-                ));
-            }
-            if !silent.is_empty() {
-                term.detail(&format!("{rid}: no answer from {}", silent.join(", ")));
-            }
-            if !unasked.is_empty() {
-                term.detail(&format!("{rid}: {}", not_asked("it", &unasked)));
-            }
-            // With a copy at hand, a node that was not asked is not the reason
-            if !is_dropped
-                && !is_unkept
-                && !is_outdated
-                && silent.is_empty()
-                && (unasked.is_empty() || !plans.fetched.copies_of(rid).is_empty())
-            {
-                term.detail(&match plans.fetched.is_withheld(rid) {
-                    true => why_nobody_was_asked(manifest, rid),
-                    false if plans.fetched.is_answered(rid) => {
-                        format!("{rid}: git could not use every copy of it")
-                    }
-                    false => rid.to_string(),
-                });
-            }
-        }
-    }
-    if !verdict.ahead.is_empty() {
-        term.warn(&format!(
-            "{} work of yours that no node that answered has:",
-            term::count(verdict.ahead.len(), "repository holds", "repositories hold")
-        ));
-        for rid in &verdict.ahead {
-            match plans.fetched.unasked_about(rid) {
-                unasked if unasked.is_empty() => term.detail(rid),
-                unasked => term.detail(&format!("{rid}: {}", not_asked("it", &unasked))),
-            }
-        }
-        term.detail(
-            "either you never announced it, or those nodes are behind and another has newer work",
-        );
-    }
+}
+
+/// Prints what the user has to know or settle about how the restored repositories compare.
+fn report_comparison(
+    names: &Names,
+    plans: &Plans,
+    verdict: &Verdict,
+    restored: &Restored,
+    signed: &[&str],
+) {
+    let term = names.term;
     if !verdict.split.is_empty() {
         term.blank();
         term.fail(&format!(
             "your work has split into two histories in {}:",
-            count(&verdict.split)
+            term::count(verdict.split.len(), "repository", "repositories")
         ));
-        list(&verdict.split);
+        names.list(&verdict.split, |_| {});
         let is_unkept = verdict
             .split
             .iter()
@@ -2098,34 +2238,226 @@ fn report_comparison(
             }
         ));
     }
-    if !kept.is_empty() {
+    if !restored.kept.is_empty() {
+        term.blank();
         term.warn(&format!(
             "{} commits the restored repository does not have. A later backup leaves {} out:",
-            term::count(kept.len(), "file holds", "files hold"),
-            match kept.len() {
+            term::count(restored.kept.len(), "file holds", "files hold"),
+            match restored.kept.len() {
                 1 => "it",
                 _ => "them",
             }
         ));
-        for (_, path) in kept {
-            term.detail(&path.display().to_string());
+        for (_, path) in &restored.kept {
+            term.item(&path.display().to_string());
         }
         term.detail("to look inside one, see \"Commits kept aside\" in the README");
     }
+    if !verdict.not_checked.is_empty() {
+        report_not_checked(names, plans, &verdict.not_checked, restored);
+    }
+    if !verdict.ahead.is_empty() {
+        term.blank();
+        term.warn(&format!(
+            "{} work of yours that no node that answered has. Do not start your node or write in \
+             {} yet:",
+            term::count(verdict.ahead.len(), "repository holds", "repositories hold"),
+            it_or_them(verdict.ahead.len())
+        ));
+        names.list(&verdict.ahead, |_| {});
+        term.detail(
+            "either you never announced it, or those nodes are behind and another has newer work",
+        );
+        report_unasked(names, plans, &verdict.ahead);
+    }
+    if !(verdict.not_checked.is_empty() && verdict.ahead.is_empty()) {
+        report_how_to_check(names, plans, verdict, restored, signed);
+    }
 }
 
-/// Prints what the user has to settle before the node starts, for repositories another node may
-/// hold newer work in.
-fn report_what_to_check(
-    ctx: &Ctx,
-    manifest: &Manifest,
+/// Lists the repositories that count as not checked, and what kept each from being checked.
+fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &Restored) {
+    let (term, fetched) = (names.term, &plans.fetched);
+    let pick = |wanted: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        listed.iter().copied().filter(|rid| wanted(rid)).collect()
+    };
+    let is_dropped = |rid: &str| restored.dropped.iter().any(|dropped| dropped == rid);
+    let failed_here = |rid: &str| {
+        is_dropped(rid) || restored.unkept.contains(rid) || restored.outdated.contains(rid)
+    };
+
+    let them = it_or_them(listed.len());
+    let count = term::count(listed.len(), "repository", "repositories");
+    term.blank();
+    term.warn(&match pick(&failed_here).is_empty() {
+        true => format!(
+            "{count} could not be compared with the network. Do not start your node or write in \
+             {them} yet:"
+        ),
+        false => format!("{count} must be checked. Do not start your node or write in {them} yet:"),
+    });
+    names.list(listed, |rid| {
+        if let Some(failure) = fetched.shared_failure(rid) {
+            term.quote("rad", &failure.said);
+        }
+    });
+
+    let say = |some: Vec<&str>, sentence: &dyn Fn(&str) -> String| {
+        if !some.is_empty() {
+            term.detail(&sentence(&names.some_of(&some, listed)));
+        }
+    };
+    say(pick(&|rid| restored.split.contains(rid)), &|them| {
+        format!(
+            "your work has split into two histories in {them}, and the network's side could not be \
+             installed"
+        )
+    });
+    say(
+        pick(&|rid| {
+            restored.outdated.contains(rid) && !restored.split.contains(rid) && !is_dropped(rid)
+        }),
+        &|them| format!("the network's copy of {them} could not be installed"),
+    );
+    say(pick(&is_dropped), &|them| {
+        format!(
+            "this restore could not restore {them}. What this home already holds may be older than \
+             the archive or the network"
+        )
+    });
+    say(pick(&|rid| restored.unkept.contains(rid)), &|them| {
+        format!("commits missing from this home's copy of {them} could not be kept aside")
+    });
+    say(
+        pick(&|rid| {
+            fetched.times_fetched(rid) == 0
+                && !fetched.failed_about(rid).is_empty()
+                && fetched.shared_failure(rid).is_none()
+        }),
+        &|them| format!("rad fetched {them} from no node"),
+    );
+    // Most often one node was away for all of them, so the nodes are named once
+    let mut by_silent: BTreeMap<Vec<&str>, Vec<&str>> = BTreeMap::new();
+    for rid in listed {
+        let silent: Vec<&str> = fetched.contacted_and_silent_about(rid).collect();
+        by_silent.entry(silent).or_default().push(rid);
+    }
+    by_silent.remove(&Vec::new());
+    for (silent, rids) in by_silent {
+        term.detail(&format!(
+            "no answer about {} from:",
+            names.some_of(&rids, listed)
+        ));
+        for node in silent {
+            term.item(node);
+        }
+    }
+    report_unasked(names, plans, listed);
+    if plans.wanted == NetworkCheck::Declined {
+        say(pick(&|rid| !failed_here(rid)), &|them| {
+            format!("you passed --no-sync, so no node was asked about {them}")
+        });
+        return;
+    }
+    for why in [
+        Unasked::SharedWithNobody,
+        Unasked::NobodyAllowed,
+        Unasked::NobodyNamed,
+        Unasked::UnknownVisibility,
+    ] {
+        let withheld = pick(&|rid| fetched.is_withheld(rid) && why_unasked(names, rid) == why);
+        let is = term::is_or_are(withheld.len());
+        let was = if withheld.len() == 1 { "was" } else { "were" };
+        say(withheld, &|them| match why {
+            Unasked::SharedWithNobody => format!(
+                "{them} {is} private and {was} shared with nobody when this archive was taken, so \
+                 no node was asked"
+            ),
+            Unasked::NobodyAllowed => format!(
+                "{them} {is} private and none of the nodes in your config was allowed to have it \
+                 when the archive was taken, so no node was asked. A node that was allowed may \
+                 hold newer work"
+            ),
+            Unasked::NobodyNamed => {
+                format!("your config names no node to ask about {them}")
+            }
+            Unasked::UnknownVisibility => format!(
+                "the archive does not say whether {them} {is} private, so no node was asked"
+            ),
+        });
+    }
+    say(
+        pick(&|rid| {
+            !fetched.is_withheld(rid)
+                && fetched.times_fetched(rid) == 0
+                && fetched.failed_about(rid).is_empty()
+                && !fetched.is_answered(rid)
+        }),
+        &|them| format!("no node was asked about {them}"),
+    );
+    // With a copy at hand, a node that was not asked is not the reason
+    say(
+        pick(&|rid| {
+            fetched.is_answered(rid)
+                && !failed_here(rid)
+                && (fetched.unasked_about(rid).is_empty() || !fetched.copies_of(rid).is_empty())
+        }),
+        &|them| format!("git could not use every copy of {them}"),
+    );
+}
+
+/// Names the nodes that announce some of `listed` and that the restore did not ask.
+fn report_unasked(names: &Names, plans: &Plans, listed: &[&str]) {
+    let mut by_nodes: BTreeMap<Vec<String>, Vec<&str>> = BTreeMap::new();
+    for rid in listed {
+        let unasked = plans.fetched.unasked_about(rid);
+        by_nodes.entry(unasked).or_default().push(rid);
+    }
+    by_nodes.remove(&Vec::new());
+    for (nodes, rids) in by_nodes {
+        names.term.detail(&format!(
+            "these nodes announce {} and were not asked, because your config does not name them:",
+            names.some_of(&rids, listed)
+        ));
+        for line in term::first_few(nodes) {
+            names.term.item(&line);
+        }
+    }
+}
+
+/// Prints how to settle the repositories another node may hold newer work in, before the node
+/// starts.
+fn report_how_to_check(
+    names: &Names,
     plans: &Plans,
     verdict: &Verdict,
     restored: &Restored,
     signed: &[&str],
 ) {
-    let term = &ctx.term;
+    let (term, fetched) = (names.term, &plans.fetched);
     let unchecked = verdict.unchecked();
+    // Under two groups "these repositories" would read as the ones of the last
+    if !(verdict.not_checked.is_empty() || verdict.ahead.is_empty()) {
+        term.blank();
+        term.warn(&format!(
+            "check these {} before you start your node:",
+            term::count(unchecked.len(), "repository", "repositories")
+        ));
+        names.list(&unchecked, |_| {});
+    }
+    if signed.len() == unchecked.len() {
+        term.detail(&format!(
+            "starting your node signs your work again in {}. If another node has newer work of \
+             yours, that alone splits your history for good",
+            names.some_of(signed, &unchecked)
+        ));
+    } else if !signed.is_empty() {
+        term.detail(
+            "starting your node signs your work again in the ones below. If another node has newer \
+             work of yours, that alone splits your history for good:",
+        );
+        names.list(signed, |_| {});
+    }
     // One that was not restored, or not from the network's copy, is left out of the advice about
     // the archive's copy, because a newer one may exist. The error that stopped it says what to do.
     let compared: Vec<&str> = (unchecked.iter().copied())
@@ -2134,99 +2466,127 @@ fn report_what_to_check(
                 && !restored.outdated.contains(*rid)
         })
         .collect();
+    if !compared.is_empty() {
+        let is_alone = |rid: &&str| why_unasked(names, rid) == Unasked::SharedWithNobody;
+        let what_changes_it = match compared.iter().any(is_alone) {
+            true => {
+                "you did not write in them, share them or start a node with this key anywhere \
+                 else, including from a Radicle folder you moved aside"
+            }
+            false => "you wrote nothing in them and no other machine of yours started its node",
+        };
+        let what_changes_it = match compared.len() {
+            1 => what_changes_it.replace("them", "it"),
+            _ => what_changes_it.to_string(),
+        };
+        term.detail(&format!(
+            "nothing is newer in {} if, since {}, {what_changes_it}",
+            names.some_of(&compared, &unchecked),
+            taken_on(names.manifest)
+        ));
+    }
+
     // Another run asks the same nodes, so it helps only where one of them gave no answer
     let (mut settled, unanswered): (Vec<&str>, Vec<&str>) = compared
         .iter()
-        .partition(|rid| plans.fetched.is_answered(rid) || plans.fetched.is_withheld(rid));
+        .partition(|rid| fetched.is_answered(rid) || fetched.is_withheld(rid));
     // Another run can finish what this one could not
     settled.retain(|rid| !restored.unkept.contains(*rid));
-    let (these, them) = match unchecked.len() {
-        1 => ("the repository", "it"),
-        _ => ("these repositories", "them"),
+    let which = |some: &[&str]| match some.len() == unchecked.len() {
+        true => it_or_them(some.len()).to_string(),
+        false => names.some_of(some, &unchecked),
     };
-    term.warn(&format!(
-        "check {these} before you start the node, write in {them} or announce {them}"
-    ));
-    if !signed.is_empty() {
-        term.detail(
-            "starting the node signs your work again in the ones below. If another node has newer \
-             work of yours, that alone splits your history for good:",
-        );
-        for rid in signed {
-            term.detail(&format!("  {rid}"));
+    let clone_it = |some: &[&str]| match some.len() {
+        1 => "clone it into a new, empty RAD_HOME",
+        _ => "clone each one into a new, empty RAD_HOME",
+    };
+    const HOW: &str = "See \"Checking a repository yourself\" in the README";
+    if !unanswered.is_empty() {
+        let never = "It never puts an older copy over a newer one";
+        let them = which(&unanswered);
+        if let Some(get_rad) = fetched.get_rad {
+            term.detail(&format!(
+                "to check {them}, {get_rad} and run this restore again with --force. {never}"
+            ));
+        } else if let Some(why) = &fetched.stopped {
+            term.detail(&format!(
+                "the comparison stopped early: {why}. To check {them}, fix that and run this \
+                 restore again with --force. {never}"
+            ));
+        } else {
+            let again = match plans.wanted {
+                NetworkCheck::Wanted => "with --force",
+                NetworkCheck::Declined => "with --force and without --no-sync",
+            };
+            term.detail(&format!(
+                "to check {them}, connect to the internet and run this restore again {again}. \
+                 {never}"
+            ));
+            term.detail(&format!(
+                "if a node still gives no answer, {}. {HOW}",
+                clone_it(&unanswered)
+            ));
         }
     }
-    if !compared.is_empty() {
-        let (among, in_them) = match compared.len() == unchecked.len() {
-            true => ("", them),
-            false => (" in the others", "them"),
-        };
-        term.detail(&format!(
-            "nothing is newer{among} if, since {}, you wrote nothing in {in_them} and no other \
-             machine of yours started its node",
-            taken_on(manifest)
-        ));
-    }
-    if let (Some(get_rad), false) = (plans.fetched.get_rad, unanswered.is_empty()) {
-        term.detail(&format!(
-            "if you are not sure, {get_rad} and run this restore again with --force. It never puts \
-             an older copy over a newer one"
-        ));
-    } else if !unanswered.is_empty() {
-        let again = match plans.wanted {
-            NetworkCheck::Wanted => "with --force",
-            NetworkCheck::Declined => "with --force and without --no-sync",
-        };
-        term.detail(&format!(
-            "if you are not sure, connect to the internet and run this restore again {again}. It \
-             never puts an older copy over a newer one"
-        ));
-        term.detail(
-            "if a node still gives no answer, see \"Checking a repository yourself\" in the \
-             README",
-        );
-    }
     if !settled.is_empty() {
-        term.detail(
-            "where every node that was asked answered or none could be asked, restoring again \
-             changes nothing. See \"Checking a repository yourself\" in the README",
-        );
+        term.detail(&format!(
+            "running this restore again changes nothing for {}. To check, {}. {HOW}",
+            which(&settled),
+            clone_it(&settled)
+        ));
+    }
+    let clones =
+        match unanswered.is_empty() || fetched.get_rad.is_some() || fetched.stopped.is_some() {
+            true => settled.len(),
+            false => settled.len() + unanswered.len(),
+        };
+    if clones > 0 {
+        term.detail(match clones {
+            1 => {
+                "if the clone holds work of yours that is missing from the restored repository, do \
+                 not start your node or write in it"
+            }
+            _ => {
+                "if a clone holds work of yours that is missing from the restored repository, do \
+                 not start your node or write in that repository"
+            }
+        });
     }
     if unchecked
         .iter()
-        .any(|rid| !plans.fetched.unasked_about(rid).is_empty())
+        .any(|rid| !fetched.unasked_about(rid).is_empty())
     {
         term.detail("a node that was not asked may have newer work of yours");
     }
 }
 
-/// The nodes that announce `what` and that the restore did not ask.
-fn not_asked<'a>(what: &str, ids: impl IntoIterator<Item = &'a String>) -> String {
-    format!(
-        "these announce {what} and were not asked, because your config does not name them: {}",
-        term::shortlist(ids)
-    )
+fn it_or_them(n: usize) -> &'static str {
+    if n == 1 { "it" } else { "them" }
 }
 
-/// Why no node was asked about a repository.
-fn why_nobody_was_asked(manifest: &Manifest, rid: &str) -> String {
+/// Why the config named no node to ask about a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unasked {
+    SharedWithNobody,
+    NobodyAllowed,
+    /// Any node may hear of it, and the config names none
+    NobodyNamed,
+    UnknownVisibility,
+}
+
+fn why_unasked(names: &Names, rid: &str) -> Unasked {
+    let manifest = names.manifest;
     match manifest.repos.iter().find(|repo| repo.rid == rid) {
         Some(repo) if repo.is_private() => {
             let own = manifest.identity.did.as_str();
             let mut others = repo.delegates.iter().chain(&repo.allowed);
-            let may_be_elsewhere = match others.any(|did| did != own) {
-                true => ". A node that was allowed may hold newer work",
-                false => "",
-            };
-            format!(
-                "{rid} is private and none of the nodes in your config was allowed to have it when \
-                 the archive was taken, so it was not compared{may_be_elsewhere}"
-            )
+            match others.any(|did| did != own) || repo.has_another_holder() {
+                true => Unasked::NobodyAllowed,
+                false => Unasked::SharedWithNobody,
+            }
         }
-        Some(repo) if repo.is_public() => format!("{rid}: your config names no node to ask"),
-        _ => format!(
-            "{rid}: the archive does not say whether it is private, so no node was asked about it"
-        ),
+        Some(repo) if repo.is_public() => Unasked::NobodyNamed,
+        _ => Unasked::UnknownVisibility,
     }
 }
 

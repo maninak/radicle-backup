@@ -43,10 +43,20 @@ const CONNECT_TIMEOUT: &str = "10s";
 
 /// How long one repository may take from a node that is connected, so a big one arrives whole
 const FETCH_TIMEOUT: &str = "600s";
+/// [`FETCH_TIMEOUT`] in words
+const FETCH_TIMEOUT_SAID: &str = "10 minutes";
 
 /// The folder of the comparison's home inside a run's working files. Short, because a node
 /// socket path has a length limit.
 const COMPARE_DIR: &str = "net";
+
+/// Why a connected node handed over nothing usable.
+#[derive(Debug)]
+pub struct Failure {
+    pub why: String,
+    /// The last lines `rad` printed about it
+    pub said: String,
+}
 
 /// What other nodes answered.
 #[derive(Default)]
@@ -55,6 +65,14 @@ pub struct Fetched {
     /// For each repository, the nodes that still owe an answer about it. A repository that is not
     /// here was never put to a configured node.
     owed: BTreeMap<String, BTreeSet<String>>,
+    /// The nodes that handed over a copy of a repository
+    handed_over: BTreeMap<String, BTreeSet<String>>,
+    /// Each time a connected node handed over nothing usable of a repository
+    failures: BTreeMap<String, Vec<Failure>>,
+    /// The nodes this run tried to connect to
+    contacted: BTreeSet<String>,
+    /// What stopped the asking before every node had its turn
+    pub stopped: Option<String>,
     /// The nodes that announce a repository and are not in the config, so nothing asked them
     unasked: BTreeMap<String, BTreeSet<String>>,
     /// Repositories no node was asked about, because the config names none that may hear of them
@@ -83,6 +101,42 @@ impl Fetched {
         unasked.into_iter().flatten().cloned().collect()
     }
 
+    /// How many nodes handed over a copy of a repository.
+    pub fn times_fetched(&self, rid: &str) -> usize {
+        self.handed_over.get(rid).map_or(0, BTreeSet::len)
+    }
+
+    /// The nodes that were tried and handed over no copy of a repository, without saying that
+    /// they have none.
+    pub fn failed_about(&self, rid: &str) -> Vec<&str> {
+        let handed_over = self.handed_over.get(rid);
+        self.contacted_and_silent_about(rid)
+            .filter(|node| !handed_over.is_some_and(|nodes| nodes.contains(*node)))
+            .collect()
+    }
+
+    /// The nodes that were tried and still owe an answer about a repository.
+    pub fn contacted_and_silent_about(&self, rid: &str) -> impl Iterator<Item = &str> {
+        let owed = self.owed.get(rid).into_iter().flatten();
+        owed.filter(|node| self.contacted.contains(*node))
+            .map(String::as_str)
+    }
+
+    /// Whether this run got as far as trying a node.
+    pub fn is_any_contacted(&self) -> bool {
+        !self.contacted.is_empty()
+    }
+
+    /// The one reason every node that failed about a repository gave, or `None` when they gave
+    /// several or one gave none.
+    pub fn shared_failure(&self, rid: &str) -> Option<&Failure> {
+        let failures = self.failures.get(rid)?;
+        let first = failures.first()?;
+        let is_shared = failures.len() == self.failed_about(rid).len()
+            && failures.iter().all(|other| other.why == first.why);
+        is_shared.then_some(first)
+    }
+
     /// Whether every node that was to be asked answered about a repository, with a copy or by
     /// saying it has none. One that was never asked about does not count.
     pub fn is_answered(&self, rid: &str) -> bool {
@@ -103,25 +157,25 @@ pub fn home_in(working_folder: &Path) -> Home {
 /// Clones each of `repos` into `work` from every configured node that may hear of it, using the
 /// key and config unpacked in `staging`.
 ///
-/// Returns `None`, having said why, when nothing could be asked. Only a passphrase the user could
-/// not give is an error, because a restore without a network still has to restore.
+/// Only a passphrase the user could not give is an error, because a restore without a network still
+/// has to restore. What else kept nodes from being asked is in the answer.
 pub fn fetch(
     ctx: &Ctx,
     staging: &Path,
     work: &Path,
     own_node_id: &str,
     repos: &[&RepoRecord],
-) -> Result<Option<Fetched>> {
+) -> Result<Fetched> {
     let home = home_in(work);
     if !Rad::new(home.path()).is_available() {
         ctx.term.warn(&format!(
             "{}, so nothing was compared with the network",
             crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
         ));
-        return Ok(Some(Fetched {
+        return Ok(Fetched {
             get_rad: Some("install rad 1.8.0 or newer"),
             ..Fetched::default()
-        }));
+        });
     }
     let kept = work.join("copies");
     let config = match create_private_dir(&kept).and_then(|()| config_in(staging)) {
@@ -129,7 +183,10 @@ pub fn fetch(
         Err(e) => {
             ctx.term
                 .warn(&format!("nothing was compared with the network: {e}"));
-            return Ok(None);
+            return Ok(Fetched {
+                stopped: Some(e.one_line()),
+                ..Fetched::default()
+            });
         }
     };
     let mut nodes = Peer::all_in(&config, own_node_id);
@@ -141,14 +198,14 @@ pub fn fetch(
         ..Fetched::default()
     };
     if asked.is_empty() {
-        return Ok(Some(fetched));
+        return Ok(fetched);
     }
     // Before the passphrase, because a rad that a replay fools has nothing to use it for
     let said_version = Rad::new(home.path()).version().unwrap_or_default();
     if let Some(warning) = version_warning(&said_version) {
         ctx.term.warn(&warning);
         fetched.get_rad = Some("update rad to 1.8.0 or newer");
-        return Ok(Some(fetched));
+        return Ok(fetched);
     }
     nodes.retain(|node| asked.iter().any(|repo| repo.is_visible_to(&node.node_id)));
     // Every answer is owed until it came
@@ -162,13 +219,13 @@ pub fn fetch(
     fetched.passphrase = ask_key_passphrase(ctx, staging)?;
     let rad = Rad::unlocked(home.path(), fetched.passphrase.clone());
     ctx.term.step(&format!(
-        "asking the network for {}. This can take a while",
+        "comparing {} with the network",
         term::count(asked.len(), "repository", "repositories")
     ));
-    ctx.term.hint(
-        "connecting can take up to two minutes. Nothing is installed yet, so if you stop this \
-         restore, run it again from the start",
-    );
+    ctx.term.hint(&format!(
+        "nothing is installed until the comparison finishes. rad waits up to {FETCH_TIMEOUT_SAID} \
+         for each answer from a node"
+    ));
     let mut session = Session {
         ctx,
         rad: &rad,
@@ -180,7 +237,7 @@ pub fn fetch(
         fetched,
     };
     session.ask_everyone(&nodes, &asked);
-    Ok(Some(session.fetched))
+    Ok(session.fetched)
 }
 
 /// Why the rad that printed `said_version` is not used to compare, or `None` when it can be.
@@ -349,24 +406,21 @@ struct Running<'a> {
 }
 
 impl<'a> Running<'a> {
-    fn start(ctx: &'a Ctx, home: &'a Home, rad: &'a Rad) -> Option<Self> {
+    /// Fails with the reason, which is `rad`'s own when it gave one.
+    fn start(ctx: &'a Ctx, home: &'a Home, rad: &'a Rad) -> std::result::Result<Self, String> {
         // Held before the start is judged, so a node that is only slow is still stopped
         let node = Self { ctx, home, rad };
         let refused = rad
             .start_node_quietly()
             .unwrap_or_else(|e| Some(e.one_line()));
         if refused.is_none() && node.wait_until(|state| state.is_running()) {
-            return Some(node);
+            return Ok(node);
         }
-        for why in [refused, home.probe_node_state().doubt()]
-            .into_iter()
-            .flatten()
-        {
-            ctx.term.warn(&why);
-        }
-        ctx.term
-            .warn("the node that asks the network would not start");
-        None
+        let failed = "the node that asks the network would not start";
+        Err(match refused.or_else(|| home.probe_node_state().doubt()) {
+            Some(why) => format!("{failed}: {why}"),
+            None => failed.to_string(),
+        })
     }
 
     fn wait_until(&self, wanted: impl Fn(&crate::home::NodeState) -> bool) -> bool {
@@ -420,10 +474,10 @@ struct Session<'a> {
 
 /// What came of asking one node for one repository.
 enum Reply {
-    /// It handed over a copy, or does not hold the repository.
-    Answered,
-    /// It is connected and nothing usable came, for this reason.
-    Failed(String),
+    HandedOver,
+    HasNone,
+    /// It is connected and nothing usable came.
+    Failed(Failure),
     /// It dropped the connection, so nothing says whose copy came.
     Dropped,
 }
@@ -464,9 +518,11 @@ impl<'a> Session<'a> {
 
     /// Asks one node, through a node that can connect to no other.
     fn ask(&mut self, node: &Peer, repos: &[&RepoRecord], window: Duration) -> Contact {
-        let Some(running) = self.start(&only(&self.config, node)) else {
-            return Contact::Stuck;
+        let running = match self.start(&only(&self.config, node)) {
+            Ok(running) => running,
+            Err(why) => return self.stuck(why),
         };
+        self.fetched.contacted.insert(node.node_id.clone());
         if !self.connects(node, window) {
             drop(running);
             return self.clear(Contact::Unreached);
@@ -478,23 +534,27 @@ impl<'a> Session<'a> {
             .collect();
         self.ctx.term.hint(&format!("asking {}", node.node_id));
         let mut answered = Vec::new();
-        for (i, repo) in repos.iter().enumerate() {
+        let mut handed_over = Vec::new();
+        for repo in &repos {
             let rid = &repo.rid;
-            self.ctx
-                .term
-                .hint(&format!("{} of {}: {rid}", i + 1, repos.len()));
-            if !self.seeds(rid) {
-                continue;
-            }
             match self.clone_from(repo, node) {
-                Reply::Answered => {
+                Reply::HandedOver => {
                     answered.push(rid);
+                    handed_over.push(rid);
                     self.drop_an_equal_copy(rid);
                 }
-                Reply::Failed(why) => self
-                    .ctx
-                    .term
-                    .warn(&format!("could not get {rid} from {}: {why}", node.node_id)),
+                Reply::HasNone => answered.push(rid),
+                Reply::Failed(failure) => {
+                    // A JSON report has no room for the reason
+                    if self.ctx.global.json {
+                        self.ctx.term.warn(&format!(
+                            "could not get {rid} from {}: {}",
+                            node.node_id, failure.why
+                        ));
+                    }
+                    let failures = self.fetched.failures.entry(rid.clone()).or_default();
+                    failures.push(failure);
+                }
                 Reply::Dropped => {
                     self.ctx.term.warn(&format!(
                         "the connection to {} dropped, so it was asked nothing more",
@@ -522,6 +582,10 @@ impl<'a> Session<'a> {
         drop(running);
         let contact = self.keep_copies(&repos);
         if contact == Contact::Reached {
+            for rid in handed_over {
+                let nodes = self.fetched.handed_over.entry(rid.clone()).or_default();
+                nodes.insert(node.node_id.clone());
+            }
             for rid in answered {
                 if let Some(owed) = self.fetched.owed.get_mut(rid) {
                     owed.remove(&node.node_id);
@@ -531,14 +595,18 @@ impl<'a> Session<'a> {
         contact
     }
 
-    fn start(&self, config: &Value) -> Option<Running<'a>> {
-        if let Err(e) = prepare(self.home, self.staging, config) {
-            self.ctx
-                .term
-                .warn(&format!("the network could not be asked: {e}"));
-            return None;
-        }
+    fn start(&self, config: &Value) -> std::result::Result<Running<'a>, String> {
+        prepare(self.home, self.staging, config).map_err(|e| e.one_line())?;
         Running::start(self.ctx, self.home, self.rad)
+    }
+
+    /// Ends the asking, and records why for the report.
+    fn stuck(&mut self, why: String) -> Contact {
+        self.ctx
+            .term
+            .warn(&format!("the network could not be asked further: {why}"));
+        self.fetched.stopped = Some(why);
+        Contact::Stuck
     }
 
     /// Waits until `node` is connected.
@@ -573,35 +641,31 @@ impl<'a> Session<'a> {
         connected_nodes(&status, self.own_node_id) == BTreeSet::from([node.node_id.as_str()])
     }
 
-    /// Seeds a repository, without which no node takes it, and returns whether that worked.
-    ///
-    /// This changes the filter the connected node gets. It is a Bloom filter, so it does not
-    /// spell the id out, and any node that seeds the repository sends one like it.
-    fn seeds(&self, rid: &str) -> bool {
-        let refused = self
-            .rad
-            .seed_whole(rid)
-            .unwrap_or_else(|e| Some(e.one_line()));
-        if let Some(why) = &refused {
-            self.ctx
-                .term
-                .warn(&format!("{rid} was not asked for: {why}"));
-        }
-        refused.is_none()
-    }
-
     /// Fetches a repository from one node.
     ///
     /// `rad` names the node it was told to ask also when another handed over the copy, so an
     /// answer counts only while no other is connected.
     fn clone_from(&self, repo: &RepoRecord, node: &Peer) -> Reply {
         let rid = repo.rid.as_str();
+        // No node takes a repository it does not seed. This changes the filter the connected node
+        // gets. It is a Bloom filter, so it does not spell the id out, and any node that seeds the
+        // repository sends one like it.
+        let refused = self
+            .rad
+            .seed_whole(rid)
+            .unwrap_or_else(|e| Some(e.one_line()));
+        if let Some(why) = refused {
+            return Reply::Failed(Failure {
+                said: why.clone(),
+                why,
+            });
+        }
         let said = self.fetch(rid, &node.node_id);
         if !self.is_alone_with(node) {
             return Reply::Dropped;
         }
         if self.home.repository_path(rid).is_dir() && says_it_fetched_from(&said, &node.node_id) {
-            return Reply::Answered;
+            return Reply::HandedOver;
         }
         // Nodes never list a private repository, so not being listed says nothing there
         let is_known_to_lack_it = repo.is_public()
@@ -609,8 +673,11 @@ impl<'a> Session<'a> {
                 .holders_of(rid)
                 .is_some_and(|holders| !holders.contains(&node.node_id));
         match is_known_to_lack_it && says_it_has_none(&said, &node.node_id) {
-            true => Reply::Answered,
-            false => Reply::Failed(why_it_failed(&said, &node.node_id)),
+            true => Reply::HasNone,
+            false => Reply::Failed(Failure {
+                why: why_it_failed(&said, &node.node_id),
+                said: last_lines(&said),
+            }),
         }
     }
 
@@ -649,15 +716,13 @@ impl<'a> Session<'a> {
     fn keep_copies(&mut self, repos: &[&RepoRecord]) -> Contact {
         let nth = std::fs::read_dir(&self.kept).map_or(0, Iterator::count);
         let to = self.kept.join(nth.to_string());
-        // `Running` has said so when it did not stop
         if !self.home.probe_node_state().is_stopped() {
-            return Contact::Stuck;
+            return self.still_running();
         }
         if let Err(e) = std::fs::rename(self.home.storage(), &to) {
-            self.ctx.term.warn(&format!(
-                "what the network handed over could not be kept for the comparison: {e}"
+            return self.stuck(format!(
+                "what it handed over could not be kept for the comparison: {e}"
             ));
-            return Contact::Stuck;
         }
         for repo in repos {
             let copy = to.join(repo.rid.strip_prefix("rad:").unwrap_or(&repo.rid));
@@ -670,19 +735,20 @@ impl<'a> Session<'a> {
     }
 
     /// Deletes the home of a node that stopped, and returns `contact` when that worked.
-    fn clear(&self, contact: Contact) -> Contact {
+    fn clear(&mut self, contact: Contact) -> Contact {
         if !self.home.probe_node_state().is_stopped() {
-            return Contact::Stuck;
+            return self.still_running();
         }
         match std::fs::remove_dir_all(self.home.path()) {
             Ok(()) => contact,
-            Err(e) => {
-                self.ctx
-                    .term
-                    .warn(&Error::io(self.home.path(), e).one_line());
-                Contact::Stuck
-            }
+            Err(e) => self.stuck(Error::io(self.home.path(), e).one_line()),
         }
+    }
+
+    /// Ends the asking over a node that did not stop, which `Running` has warned about.
+    fn still_running(&mut self) -> Contact {
+        self.fetched.stopped = Some("the node that asks the network did not stop".to_string());
+        Contact::Stuck
     }
 }
 
@@ -708,7 +774,18 @@ fn why_it_failed(said: &str, node_id: &str) -> String {
         .or_else(|| said.lines().rfind(|line| !line.trim().is_empty()))
         .unwrap_or("rad did not say why")
         .trim()
+        .trim_start_matches("✗ ")
+        .trim_start_matches("Error: ")
         .to_string()
+}
+
+/// The end of what `rad` printed, where it says what went wrong.
+fn last_lines(said: &str) -> String {
+    const SHOWN: usize = 3;
+    let lines: Vec<&str> = (said.lines().map(str::trim_end))
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(SHOWN)..].join("\n")
 }
 
 /// Whether `rad` reports that a node closed the fetch before it began.

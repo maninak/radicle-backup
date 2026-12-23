@@ -860,8 +860,11 @@ fn an_archive_ahead_of_the_only_seed_that_answers_is_no_all_clear() {
     assert_checks_failed(&ran, "a restore no node could confirm");
     assert_eq!(signed_head(&home), signed_head(&fixture.home()));
     let said = stderr(&ran);
-    assert!(!said.contains("missing here"), "an all-clear: {said}");
-    assert!(said.contains("before you start the node"), "{said}");
+    assert!(
+        !said.contains("has work of yours missing from"),
+        "an all-clear: {said}"
+    );
+    assert!(said.contains("before you start your node"), "{said}");
 }
 
 /// One seed agrees with the archive. Another that lacks the repository changes nothing, and one
@@ -881,10 +884,8 @@ fn a_seed_that_gave_no_answer_costs_the_all_clear_and_one_without_the_repository
     assert_checks_failed(&ran, "a restore one seed gave no answer to");
     let said = stderr(&ran);
     assert!(!said.contains("rad node start"), "{said}");
-    assert!(
-        said.contains(&format!("rad:{RID}: no answer from z6MkB")),
-        "{said}"
-    );
+    let silent = format!("no answer about rad:{RID} from:\n{:4}z6MkB\n", "");
+    assert!(said.contains(&silent), "{said}");
 
     std::fs::remove_file(seed.join("damaged")).expect("it is removable");
     std::fs::remove_dir_all(seed.join(RID)).expect("it is removable");
@@ -941,9 +942,19 @@ fn a_node_outside_the_config_costs_the_all_clear_when_none_inside_is_as_new_as_t
         assert_checks_failed(&ran, home);
         let said = stderr(&ran);
         assert!(!said.contains("rad node start"), "{home}: {said}");
-        assert!(!said.contains("missing here"), "{home}: {said}");
-        assert!(said.contains("name them: z6MkB"), "{home}: {said}");
-        assert!(said.contains("not asked may have newer"), "{home}: {said}");
+        assert!(
+            !said.contains("has work of yours missing from"),
+            "{home}: {said}"
+        );
+        let unasked = format!(
+            "were not asked, because your config does not name them:\n{:4}z6MkB\n",
+            ""
+        );
+        assert!(said.contains(&unasked), "{home}: {said}");
+        assert!(
+            said.contains("not asked may have newer work"),
+            "{home}: {said}"
+        );
     }
 }
 
@@ -963,7 +974,8 @@ fn a_copy_that_came_while_another_node_was_connected_is_no_answer() {
     assert_checks_failed(&ran, "a restore whose only seed dropped");
     let said = stderr(&ran);
     assert!(!said.contains("rad node start"), "{said}");
-    assert!(said.contains("no answer from z6MkA"), "{said}");
+    let silent = format!("no answer about rad:{RID} from:\n{:4}z6MkA\n", "");
+    assert!(said.contains(&silent), "{said}");
 }
 
 /// A node learns a private repository's id by being asked for it. One that may have it and hands
@@ -1004,7 +1016,7 @@ fn a_private_repository_is_asked_of_the_nodes_allowed_to_have_it_and_no_other() 
     assert_eq!(told(), Vec::<String>::new());
     let said = stderr(&ran);
     assert!(
-        said.contains("was allowed to have it when the archive was taken"),
+        said.contains("was shared with nobody when this archive was taken"),
         "{said}"
     );
     assert!(!said.contains("may hold newer work"), "{said}");
@@ -1285,8 +1297,8 @@ fn a_network_copy_that_cannot_be_installed_is_kept_and_the_archives_is_restored(
     assert_checks_failed(&ran, "a restore of the older copy");
     assert_eq!(signed_head(&home), archived, "{}", stderr(&ran));
     assert!(!stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
-    let is_old = "network's copy could not be installed, so do not start the node on this one";
-    assert!(stderr(&ran).contains(is_old), "{}", stderr(&ran));
+    let is_old = format!("the network's copy of rad:{RID} could not be installed\n");
+    assert!(stderr(&ran).contains(&is_old), "{}", stderr(&ran));
     assert!(
         !stderr(&ran).contains("nothing is newer"),
         "{}",
@@ -1327,8 +1339,8 @@ fn a_copy_that_cannot_be_kept_aside_never_brings_the_older_archive_back() {
         assert_checks_failed(ran, "a restore that could not keep a copy aside");
         for line in [
             "could not be kept aside",
-            "1 repository was not checked",
-            "before you start the node",
+            "1 repository must be checked",
+            "before you start your node",
             "run this restore again with --force",
         ] {
             assert!(said.contains(line), "{line}: {said}");
@@ -1389,14 +1401,14 @@ fn a_repository_that_could_not_be_restored_over_a_copy_in_the_home_is_one_to_che
         for line in [
             why,
             "could not be restored",
-            "1 repository was not checked",
-            "before you start the node",
+            "1 repository must be checked",
+            "Do not start your node or write in it yet",
             "signs your work again",
         ] {
             assert!(said.contains(line), "{line}: {said}");
         }
         // Neither holds for a copy the archive may be ahead of
-        assert!(!said.contains("nothing is newer if"), "{said}");
+        assert!(!said.contains("nothing is newer"), "{said}");
         assert!(!said.contains("changes nothing"), "{said}");
     };
 
@@ -1444,7 +1456,7 @@ fn an_install_that_failed_half_way_is_not_followed_by_an_older_copy() {
     assert_checks_failed(&ran, "a restore that installed half a copy");
     let stays = "could not be installed, so this restore leaves the copy in this home as it is now";
     assert!(said.contains(stays), "{said}");
-    assert!(said.contains("before you start the node"), "{said}");
+    assert!(said.contains("before you start your node"), "{said}");
     assert!(!said.contains("changes nothing"), "{said}");
 }
 
@@ -1514,7 +1526,10 @@ fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
         assert_checks_failed(ran, "a restore of a split history");
         assert_ne!(signed_head(&home), signed_head(&fixture.home()), "{said}");
         assert!(said.contains("split into two histories"), "{said}");
-        assert!(said.contains("before you start the node"), "{said}");
+        assert!(
+            said.contains("Do not start your node or write in it yet"),
+            "{said}"
+        );
         assert!(!said.contains("nothing is newer"), "{said}");
     };
 
@@ -1523,7 +1538,7 @@ fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
     // The slow rebuild comes last, so stopping it does not lose what the report says
     let said = stderr(&ran);
     let (_, after) = said
-        .split_once("before you start the node")
+        .split_once("Do not start your node or write in it yet")
         .expect("it is said");
     assert!(after.contains("rebuilding the lists"), "{said}");
 
@@ -1599,7 +1614,10 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
         assert_eq!(signed_head(&home), archived, "{said}");
         assert_checks_failed(&ran, "a restore with a rad that cannot compare");
         assert!(said.contains("1.8.0"), "{said}");
-        assert!(said.contains("1 repository was not checked"), "{said}");
+        assert!(
+            said.contains("1 repository could not be compared with the network"),
+            "{said}"
+        );
         assert!(!said.contains("no answer"), "{said}");
         assert!(!said.contains("connect to the internet"), "{said}");
         assert!(!fixture.path("told").exists(), "a node was asked: {said}");
@@ -1640,7 +1658,10 @@ fn a_quiet_restore_names_the_seeded_repositories_its_advice_is_about() {
 
     let said = stderr(&ran);
     assert!(said.contains("if you ever wrote in it"), "{said}");
-    let named = format!("not in this home, so your node will download it: rad:{RID}");
+    let named = format!(
+        "not in this home, so your node will download it:\n{:4}rad:{RID}\n",
+        ""
+    );
     assert!(said.contains(&named), "{said}");
 }
 
