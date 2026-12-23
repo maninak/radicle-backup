@@ -540,8 +540,16 @@ mod tests {
         std::os::unix::fs::symlink(disk.join("home"), &link).expect("scratch takes links");
         let beside = |home: &Path| beside_the_home(None, home).expect("there is a folder");
         assert_eq!(beside(&link), disk.canonicalize().expect("it exists"));
-        // A mount point on Linux and macOS
-        assert_eq!(beside(Path::new("/dev")), Path::new("/dev"));
+        // A mount point on Linux and macOS, though not in every build sandbox
+        let device_of = |path| {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(path).expect("it exists").dev()
+        };
+        let expected = match device_of("/dev") != device_of("/") {
+            true => "/dev",
+            false => "/",
+        };
+        assert_eq!(beside(Path::new("/dev")), Path::new(expected));
     }
 
     /// The mark is factor 8 alone, and the text as typed is tried when it reads as no code, so
