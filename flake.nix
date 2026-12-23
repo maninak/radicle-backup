@@ -39,8 +39,9 @@
             # The suite drives the built binary against a real git. The shipped `restore.sh`
             # reads the manifest with `jq`, and without it restores every repository with no
             # HEAD, failing the test that compares it against this tool. On Linux `script` gives
-            # a test the terminal it types a passphrase at.
-            nativeCheckInputs = [ pkgs.git pkgs.jq ]
+            # a test the terminal it types a passphrase at. `pgrep` shows a test that no node outlived
+            # its restore.
+            nativeCheckInputs = [ pkgs.git pkgs.jq pkgs.procps ]
               ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
 
             postInstall = ''
