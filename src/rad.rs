@@ -4,6 +4,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+use crate::db::Policies;
 use crate::error::Result;
 use crate::exec::Tool;
 use crate::git::parse_version;
@@ -56,6 +57,56 @@ const NOTICES_A_REPLAY_SINCE: (u32, u32) = (1, 8);
 /// refs. `None` when its version cannot be read.
 pub fn notices_a_replay(said: &str) -> Option<bool> {
     Some(parse_version(said)? >= NOTICES_A_REPLAY_SINCE)
+}
+
+/// A policy, as the `rad` command that puts it back.
+#[derive(Debug, Clone)]
+pub struct PolicyCommand {
+    pub id: String,
+    /// What the policy is, for one whose id cannot go into a command
+    pub kind: &'static str,
+    /// What goes after `rad`
+    pub args: Vec<String>,
+}
+
+impl PolicyCommand {
+    /// Every policy of an archive, in the order they are put back.
+    pub fn all_of(policies: &Policies) -> Vec<Self> {
+        let command = |id: &str, kind, args: &[&str]| Self {
+            id: id.to_string(),
+            kind,
+            args: args.iter().map(ToString::to_string).collect(),
+        };
+        let seeded = policies.seeded().map(|row| {
+            let args = ["seed", &row.rid, "--scope", &row.scope, "--no-fetch"];
+            command(&row.rid, "a seeded repository", &args)
+        });
+        let blocked_repos = policies.blocked_repos().map(|row| {
+            let args = ["block", row.rid.as_str()];
+            command(&row.rid, "a blocked repository", &args)
+        });
+        let followed = policies.followed().map(|row| {
+            let args = match &row.alias {
+                Some(alias) => vec!["follow", &row.nid, "--alias", alias],
+                None => vec!["follow", &row.nid],
+            };
+            command(&row.nid, "a followed node", &args)
+        });
+        let blocked_peers = policies.blocked_peers().map(|row| {
+            let args = ["block", row.nid.as_str()];
+            command(&row.nid, "a blocked node", &args)
+        });
+        seeded
+            .chain(blocked_repos)
+            .chain(followed)
+            .chain(blocked_peers)
+            .collect()
+    }
+
+    /// Whether `rad` would take the id for an id. One from an archive can look like a flag.
+    pub fn is_safe(&self) -> bool {
+        is_identifier(&self.id)
+    }
 }
 
 pub struct Rad {
@@ -191,21 +242,12 @@ impl Rad {
             .refused(&["seed", rid, "--scope", "all", "--no-fetch"])
     }
 
-    /// Re-applies one seeding policy, for restoring into a Radicle whose schema has moved on.
-    pub fn seed(&self, rid: &str, scope: &str) -> Result<bool> {
-        self.tool
-            .passthrough(&["seed", rid, "--scope", scope, "--no-fetch"])
-    }
-
-    pub fn block_repo(&self, rid: &str) -> Result<bool> {
-        self.tool.passthrough(&["block", rid])
-    }
-
-    pub fn follow(&self, nid: &str, alias: Option<&str>) -> Result<bool> {
-        match alias {
-            Some(alias) => self.tool.passthrough(&["follow", nid, "--alias", alias]),
-            None => self.tool.passthrough(&["follow", nid]),
+    /// Puts one policy back, and returns what `rad` said when it failed.
+    pub fn put_back(&self, policy: &PolicyCommand) -> Result<Option<String>> {
+        if !policy.is_safe() {
+            return Ok(Some("its id looks like a command-line flag".to_string()));
         }
+        self.tool.refused(&policy.args)
     }
 
     /// Writes a new `config.json` with the alias the node announces.
@@ -214,10 +256,6 @@ impl Rad {
         self.tool
             .output(&["config", "init", "--alias", alias])
             .map(drop)
-    }
-
-    pub fn block_peer(&self, nid: &str) -> Result<bool> {
-        self.tool.passthrough(&["block", nid])
     }
 
     /// Creates or upgrades the collaborative object database, which `rad issue cache` needs.
@@ -361,6 +399,21 @@ mod tests {
     fn a_listing_with_no_repositories_yields_nothing_rather_than_a_blank_entry() {
         assert!(parse_repository_ids("").is_empty());
         assert!(parse_repository_ids("Nothing to show.").is_empty());
+    }
+
+    #[test]
+    fn a_policy_whose_id_is_a_flag_never_reaches_rad() {
+        let rad = Rad {
+            tool: Tool::on_path("/no/such/rad"),
+        };
+        let listed = r#"{"seeding":[{"rid":"--help","scope":"all","policy":"allow"},
+            {"rid":"rad:zAAA","scope":"all","policy":"allow"}],"following":[]}"#;
+        let policies = serde_json::from_str(listed).expect("it parses");
+        let [flag, fine] = &PolicyCommand::all_of(&policies)[..] else {
+            panic!("two policies");
+        };
+        assert!(rad.put_back(flag).is_ok(), "`rad` was run with a flag");
+        assert!(rad.put_back(fine).is_err());
     }
 
     #[test]

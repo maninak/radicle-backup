@@ -27,10 +27,10 @@ pub fn main() -> ExitCode {
     let cli = cli::parse_from_env();
     let term = Term::new(
         cli.global.yes,
-        if cli.global.quiet {
-            Verbosity::Quiet
-        } else {
-            Verbosity::Normal
+        match (cli.global.quiet, cli.global.verbose) {
+            (true, _) => Verbosity::Quiet,
+            (_, true) => Verbosity::Verbose,
+            _ => Verbosity::Normal,
         },
         cli.global.no_color,
     );

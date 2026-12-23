@@ -485,6 +485,13 @@ fn a_restore_that_declined_the_comparison_does_not_send_the_user_to_start_the_no
     );
     assert_checks_failed(&ran, "a restore that compared nothing");
     assert!(!stderr(&ran).contains("rad node start"), "{}", stderr(&ran));
+    // The home is spelled out, because --force overwrites the one it finds
+    let again = format!(
+        "rad backup restore --yes {} --home {} --force\n",
+        archive.display(),
+        declined.display()
+    );
+    assert!(stderr(&ran).contains(&again), "{}", stderr(&ran));
     assert!(
         declined.join("keys/radicle").is_file(),
         "the identity came back whichever way the comparison went: {}",
@@ -974,8 +981,8 @@ fn a_copy_that_came_while_another_node_was_connected_is_no_answer() {
     assert_checks_failed(&ran, "a restore whose only seed dropped");
     let said = stderr(&ran);
     assert!(!said.contains("rad node start"), "{said}");
-    let silent = format!("no answer about rad:{RID} from:\n{:4}z6MkA\n", "");
-    assert!(said.contains(&silent), "{said}");
+    let silent = "no node in your config gave an answer about it\n";
+    assert!(said.contains(silent), "{said}");
 }
 
 /// A node learns a private repository's id by being asked for it. One that may have it and hands
@@ -1300,7 +1307,7 @@ fn a_network_copy_that_cannot_be_installed_is_kept_and_the_archives_is_restored(
     let is_old = format!("the network's copy of rad:{RID} could not be installed\n");
     assert!(stderr(&ran).contains(&is_old), "{}", stderr(&ran));
     assert!(
-        !stderr(&ran).contains("nothing is newer"),
+        !stderr(&ran).contains("nothing to check if"),
         "{}",
         stderr(&ran)
     );
@@ -1403,12 +1410,12 @@ fn a_repository_that_could_not_be_restored_over_a_copy_in_the_home_is_one_to_che
             "could not be restored",
             "1 repository must be checked",
             "Do not start your node or write in it yet",
-            "signs your work again",
+            "could split your history for good",
         ] {
             assert!(said.contains(line), "{line}: {said}");
         }
         // Neither holds for a copy the archive may be ahead of
-        assert!(!said.contains("nothing is newer"), "{said}");
+        assert!(!said.contains("nothing to check if"), "{said}");
         assert!(!said.contains("changes nothing"), "{said}");
     };
 
@@ -1530,7 +1537,7 @@ fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
             said.contains("Do not start your node or write in it yet"),
             "{said}"
         );
-        assert!(!said.contains("nothing is newer"), "{said}");
+        assert!(!said.contains("nothing to check if"), "{said}");
     };
 
     let ran = network.restore(&archive, &home);
@@ -2165,7 +2172,7 @@ fn policies_only_in_policies_json_come_back_and_the_database_says_which_did_not(
     std::fs::create_dir_all(&bin).expect("the stub directory is creatable");
     let stub = bin.join("rad");
     let script = format!(
-        "#!/bin/sh\ncase \"$1\" in\nseed|block|follow) cp '{}' \"$RAD_HOME/node/policies.db\"; exit 1 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\nseed|block|follow) cp '{}' \"$RAD_HOME/node/policies.db\"; echo 'no route' >&2; exit 1 ;;\nesac\n",
         replayed.display()
     );
     std::fs::write(&stub, script).expect("the stub is writable");
@@ -2175,6 +2182,7 @@ fn policies_only_in_policies_json_come_back_and_the_database_says_which_did_not(
     let (ran, policies) = restore("whole");
     // Nothing was compared, so the exit code is 3 whatever came of the policies
     assert!(!stderr(&ran).contains("refused"), "{}", stderr(&ran));
+    assert!(!stderr(&ran).contains("no route"), "{}", stderr(&ran));
     let seeded: String = rusqlite::Connection::open(&policies)
         .and_then(|db| {
             db.query_row("select id from seeding where policy = 'allow'", [], |row| {
@@ -2190,7 +2198,16 @@ fn policies_only_in_policies_json_come_back_and_the_database_says_which_did_not(
     let (ran, _) = restore("short-of-one");
     assert_checks_failed(&ran, "a restore short of one policy");
     let said = stderr(&ran);
-    assert!(said.contains("refused 1 policy: z6MkFriend"), "{said}");
+    let quoted = format!("z6MkFriend\n{:6}rad: no route\n", "");
+    assert!(said.contains(&quoted), "{said}");
+    // Named here too, though the closing line is about the repository to check
+    let to_put_back = "1 policy was not restored. Put it back before you start the node:\n";
+    let (_, listed) = said.split_once(to_put_back).expect("it is listed");
+    let command = listed.lines().next().unwrap_or_default();
+    assert!(
+        command.ends_with(" rad follow z6MkFriend --alias friend"),
+        "{said}"
+    );
 
     // An archive that lists no policies must not cost the home the ones it has
     rusqlite::Connection::open(fixture.home().join("node/policies.db"))

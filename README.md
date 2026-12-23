@@ -314,7 +314,9 @@ A repository you seed that is not in the archive has nothing to compare. Your no
 
 #### Checking a repository yourself
 
-When running the restore again does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone a repository from one seed into an empty home, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
+When running the restore again does not help, ask each of your seeds and each node `restore` named yourself, and for a private repository only those allowed to have it. For each seed, clone the repository into a new, empty `RAD_HOME`. If a clone holds work of yours that is missing from the restored repository, do not start the node or write in that repository.
+
+Step 4 of [`RESTORE.md`](./assets/RESTORE.md#4-before-you-start-the-node-or-write-in-a-repository) shows how to clone from one seed, and what to do with each result. Run `export RAD_HOME=~/.radicle` first, with the home you restored into. A seed's node ID is the part before the `@` in `preferredSeeds` of your `config.json`. The same step shows how to get the address of a node that is not in there.
 
 #### Commits kept aside
 

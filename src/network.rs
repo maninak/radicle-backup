@@ -46,6 +46,9 @@ const FETCH_TIMEOUT: &str = "600s";
 /// [`FETCH_TIMEOUT`] in words
 const FETCH_TIMEOUT_SAID: &str = "10 minutes";
 
+/// How many repositories a node is asked for between two lines that say how far it is
+const PROGRESS_EVERY: usize = 50;
+
 /// The folder of the comparison's home inside a run's working files. Short, because a node
 /// socket path has a length limit.
 const COMPARE_DIR: &str = "net";
@@ -65,6 +68,8 @@ pub struct Fetched {
     /// For each repository, the nodes that still owe an answer about it. A repository that is not
     /// here was never put to a configured node.
     owed: BTreeMap<String, BTreeSet<String>>,
+    /// The repositories at least one node answered about
+    answered: BTreeSet<String>,
     /// The nodes that handed over a copy of a repository
     handed_over: BTreeMap<String, BTreeSet<String>>,
     /// Each time a connected node handed over nothing usable of a repository
@@ -120,6 +125,11 @@ impl Fetched {
         let owed = self.owed.get(rid).into_iter().flatten();
         owed.filter(|node| self.contacted.contains(*node))
             .map(String::as_str)
+    }
+
+    /// Whether at least one node answered about a repository.
+    pub fn has_an_answer(&self, rid: &str) -> bool {
+        self.answered.contains(rid)
     }
 
     /// Whether this run got as far as trying a node.
@@ -203,7 +213,10 @@ pub fn fetch(
     // Before the passphrase, because a rad that a replay fools has nothing to use it for
     let said_version = Rad::new(home.path()).version().unwrap_or_default();
     if let Some(warning) = version_warning(&said_version) {
-        ctx.term.warn(&warning);
+        ctx.term.warn("nothing was compared with the network");
+        ctx.term.detail(&warning);
+        ctx.term
+            .detail("update rad to 1.8.0 or newer, then run this restore again with --force");
         fetched.get_rad = Some("update rad to 1.8.0 or newer");
         return Ok(fetched);
     }
@@ -223,8 +236,8 @@ pub fn fetch(
         term::count(asked.len(), "repository", "repositories")
     ));
     ctx.term.hint(&format!(
-        "nothing is installed until the comparison finishes. rad waits up to {FETCH_TIMEOUT_SAID} \
-         for each answer from a node"
+        "nothing is installed until it finishes. rad waits up to {FETCH_TIMEOUT_SAID} for each \
+         answer from a node"
     ));
     let mut session = Session {
         ctx,
@@ -250,9 +263,7 @@ fn version_warning(said_version: &str) -> Option<String> {
         }
     };
     Some(format!(
-        "{who} when a node hands over an old copy of your work as the newest, so nothing was \
-         compared with the network. Update rad to 1.8.0 or newer, then run this restore again \
-         with --force"
+        "{who} when a node hands over an old copy of your work as the newest"
     ))
 }
 
@@ -451,10 +462,12 @@ impl Drop for Running<'_> {
             self.ctx
                 .term
                 .warn("the node this restore started to ask the network did not stop");
-            self.ctx.term.detail(
-                "stop that `radicle-node` process yourself before you start your own node, \
-                 because two nodes with one key split your history",
-            );
+            self.ctx
+                .term
+                .detail("stop that `radicle-node` process yourself before you start your own node");
+            self.ctx
+                .term
+                .detail("two nodes with one key split your history");
         }
     }
 }
@@ -503,10 +516,12 @@ impl<'a> Session<'a> {
             for node in &unreached {
                 self.ctx.term.detail(&node.address);
             }
-            self.ctx.term.detail(
-                "a node refuses a second connection with your key, so check that no other \
-                 machine of yours is running its node",
-            );
+            self.ctx
+                .term
+                .detail("a node refuses a second connection with your key");
+            self.ctx
+                .term
+                .detail("check that no other machine of yours is running its node");
         }
         // Known only now, because each node tells of others
         let is_configured = |id: &String| nodes.iter().any(|node| node.node_id == *id);
@@ -535,8 +550,14 @@ impl<'a> Session<'a> {
         self.ctx.term.hint(&format!("asking {}", node.node_id));
         let mut answered = Vec::new();
         let mut handed_over = Vec::new();
-        for repo in &repos {
+        for (i, repo) in repos.iter().enumerate() {
             let rid = &repo.rid;
+            self.ctx.term.verbose(&format!(
+                "{} of {}: {}",
+                i + 1,
+                repos.len(),
+                repo.display_name()
+            ));
             match self.clone_from(repo, node) {
                 Reply::HandedOver => {
                     answered.push(rid);
@@ -562,6 +583,10 @@ impl<'a> Session<'a> {
                     ));
                     break;
                 }
+            }
+            if (i + 1) % PROGRESS_EVERY == 0 {
+                let asked = i + 1;
+                self.ctx.term.hint(&format!("{asked} of {}", repos.len()));
             }
         }
         // Last, because a node tells of others for as long as it is connected
@@ -590,6 +615,7 @@ impl<'a> Session<'a> {
                 if let Some(owed) = self.fetched.owed.get_mut(rid) {
                     owed.remove(&node.node_id);
                 }
+                self.fetched.answered.insert(rid.clone());
             }
         }
         contact
@@ -625,11 +651,13 @@ impl<'a> Session<'a> {
             if slow.is_some_and(|at| Instant::now() >= at) {
                 slow = None;
                 self.ctx.term.hint(&format!(
-                    "waiting up to {} seconds for {}. A node can refuse your key for a minute \
-                     after your last node stopped",
+                    "waiting up to {} seconds for {}",
                     window.as_secs(),
                     node.node_id
                 ));
+                self.ctx
+                    .term
+                    .hint("a node can refuse your key for a minute after your last node stopped");
             }
             std::thread::sleep(CONNECT_POLL);
         }

@@ -14,7 +14,7 @@ use crate::key::{Identity, SecretKey};
 use crate::manifest::RepoSelection;
 use crate::rad::Rad;
 use crate::state;
-use crate::term;
+use crate::term::{self, shell_word};
 
 /// The age in days past which a backup stops counting as one, so a timer that stopped
 /// firing shows within a month.
@@ -637,15 +637,6 @@ fn every(count: usize) -> String {
 
 /// What a check that needs an archive says when there is none to look at.
 const NO_ARCHIVE_FOUND: &str = "no archive found";
-
-/// Quotes `path` as one shell word when it needs quoting, so a remedy pastes as printed.
-fn shell_word(path: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
-    match path.chars().all(plain) && !path.is_empty() {
-        true => path.to_string(),
-        false => format!("'{}'", path.replace('\'', r"'\''")),
-    }
-}
 
 /// Whether the newest archive is closed to others and still opens for its owner.
 ///

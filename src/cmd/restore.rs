@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::cli::Restore;
+use crate::cli::{self, Restore};
 use crate::cmd::{Ctx, Scratch};
 use crate::container::Reader;
 use crate::crypt;
@@ -17,7 +17,7 @@ use crate::leftover::{self, Leftover};
 use crate::manifest::{Manifest, RepoRecord};
 use crate::network::{self, Copy, Fetched, Place, Question, Standing};
 use crate::perms::{copy_doc, copy_secret, set_dir_owner_only};
-use crate::rad::{Cached, Rad};
+use crate::rad::{Cached, PolicyCommand, Rad};
 use crate::state;
 use crate::term::{self, Mark, shell_quoted};
 use zeroize::Zeroizing;
@@ -273,34 +273,54 @@ pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
     // already restored
     remember(ctx, &manifest, &restored.repos, archive, encrypted);
 
-    let policies_missed = if replays {
-        let replayed = archived_policies.and_then(|listed| replay_policies(ctx, listed));
+    let policies_lost = match archived_policies {
+        _ if !replays => PoliciesLost::These(Vec::new()),
+        Ok(listed) => PoliciesLost::These(replay_policies(ctx, &manifest, listed)),
+        // Reported, never propagated, because an error here would skip the report below
+        Err(e) => {
+            ctx.term.warn(&format!(
+                "the archived policies.json could not be read: {e}"
+            ));
+            PoliciesLost::Unknown
+        }
+    };
+    if replays {
         // Recorded again, even after a failed replay, because the first record ran before the
         // replay wrote any policy
         remember(ctx, &manifest, &restored.repos, archive, encrypted);
-        // Reported, never propagated, because an error here would skip the report below
-        replayed.unwrap_or_else(|e| {
-            ctx.term.warn(&format!(
-                "the policies in policies.json were not restored: {e}"
-            ));
-            vec!["policies.json".to_string()]
-        })
-    } else {
-        Vec::new()
-    };
+    }
 
-    let exit = report(
+    let reported = report(
         ctx,
+        args,
         &manifest,
         &restored,
         &plans,
-        &policies_missed,
+        &policies_lost,
         is_replayable,
     );
-    // Last, because it is slow, and a run stopped during it has already said what to check. It
-    // runs even when the report could not be printed.
+    // After the report, because it is slow, and a run stopped during it has already said what
+    // to check. It runs even when the report could not be printed.
     rebuild_caches(ctx, &restored.repos, plans.fetched.passphrase.clone());
-    exit
+    let reported = reported?;
+    if reported.can_start && !ctx.global.json {
+        say_how_to_start(ctx);
+    }
+    Ok(reported.exit)
+}
+
+/// What is left to do once the report is printed.
+struct Reported {
+    exit: std::process::ExitCode,
+    /// Whether nothing speaks against starting the node
+    can_start: bool,
+}
+
+/// The last lines of a restore whose node can start.
+fn say_how_to_start(ctx: &Ctx) {
+    ctx.term.blank();
+    ctx.term.detail("to start your node, run:");
+    ctx.term.command(&rad_command(ctx, "node start"));
 }
 
 /// Clears what killed runs left, and refuses while a node from one still runs with the key.
@@ -975,9 +995,10 @@ fn restore_as_planned(
         repo.display_name()
     ));
     comparison.ctx.term.detail(
-        "fix that and run this restore again with --force, or restore into a new folder with \
-         --home. If neither helps, see \"Checking a repository yourself\" in the README",
+        "fix that and run this restore again with --force, or restore into a new folder with --home",
     );
+    (comparison.ctx.term)
+        .detail("if neither helps, see \"Checking a repository yourself\" in the README");
     for (i, clone) in plans.fetched.copies_of(&repo.rid).iter().enumerate() {
         second
             .keep
@@ -1587,14 +1608,32 @@ fn read_policies_json(staging: &Path) -> Result<Option<Policies>> {
     Ok((!listed.is_empty()).then_some(listed))
 }
 
+/// The policies of an archive that are not in the restored home.
+enum PoliciesLost {
+    These(Vec<PolicyCommand>),
+    /// `policies.json` could not be read, so nothing says which or how many
+    Unknown,
+}
+
+impl PoliciesLost {
+    fn is_any(&self) -> bool {
+        !matches!(self, Self::These(lost) if lost.is_empty())
+    }
+}
+
 /// Re-applies seeding and following through `rad`, for a Radicle whose schema has moved on or
-/// an archive with no policy database. Returns the ids of the policies that did not come back.
-fn replay_policies(ctx: &Ctx, archived: Option<Policies>) -> Result<Vec<String>> {
+/// an archive with no policy database. Returns the policies that did not come back.
+fn replay_policies(
+    ctx: &Ctx,
+    manifest: &Manifest,
+    archived: Option<Policies>,
+) -> Vec<PolicyCommand> {
     let Some(policies) = archived else {
         ctx.term
             .warn("this archive lists no policies, so there was nothing to replay");
-        return Ok(Vec::new());
+        return Vec::new();
     };
+    let wanted = PolicyCommand::all_of(&policies);
 
     // `run` refused up front without `rad`, so a missing `rad` here vanished mid-restore.
     // Every row is reported missed and not raised, since exit 4 claims nothing was written.
@@ -1604,90 +1643,123 @@ fn replay_policies(ctx: &Ctx, archived: Option<Policies>) -> Result<Vec<String>>
             "{}, so no policy was replayed",
             crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
         ));
-        ctx.term.detail(
-            "install rad, then follow step 2 of the RESTORE.md inside the archive to put your \
-             policies back",
-        );
-        return Ok(policies.identifiers());
+        return wanted;
     }
     ctx.term.step("replaying policies through rad");
 
     // `policies.json` is unvouched for, and an id with a leading `-` would end up in argv as a
     // flag. Such a row is skipped and named, because one lost decision is cheaper than
     // abandoning the rest of the replay.
-    let mut skipped = Vec::new();
+    let (safe, skipped): (Vec<_>, Vec<_>) = wanted.into_iter().partition(PolicyCommand::is_safe);
     let mut failed = Vec::new();
-    for policy in policies.seeded() {
-        replay(&policy.rid, &mut skipped, &mut failed, || {
-            rad.seed(&policy.rid, &policy.scope)
-        })?;
-    }
-    for policy in policies.blocked_repos() {
-        replay(&policy.rid, &mut skipped, &mut failed, || {
-            rad.block_repo(&policy.rid)
-        })?;
-    }
-    for policy in policies.followed() {
-        replay(&policy.nid, &mut skipped, &mut failed, || {
-            rad.follow(&policy.nid, policy.alias.as_deref())
-        })?;
-    }
-    for policy in policies.blocked_peers() {
-        replay(&policy.nid, &mut skipped, &mut failed, || {
-            rad.block_peer(&policy.nid)
-        })?;
+    for policy in safe {
+        if let Some(why) = rad.put_back(&policy).unwrap_or_else(|e| Some(e.one_line())) {
+            failed.push((policy, why));
+        }
     }
 
     // In a home whose node never started, `rad seed` writes the policy and then exits 1,
     // because it cannot list the repository in the node's routing table (rad 1.10.3). So the
     // database, and not the exit code, says which policies are missing.
-    let refused = failed.len();
-    if refused > 0 {
+    if !failed.is_empty() {
         match crate::db::read_policies(&ctx.home.policies_db()) {
-            Ok(installed) => failed.retain(|id| !came_back(id, &policies, &installed)),
+            Ok(installed) => {
+                failed.retain(|(policy, _)| !came_back(&policy.id, &policies, &installed));
+            }
             Err(e) => ctx
                 .term
                 .warn(&format!("the restored policies could not be read: {e}")),
         }
     }
-    let in_place = refused - failed.len();
-    if in_place > 0 {
-        ctx.term.detail(&format!(
-            "rad printed an error for {}, but {} restored",
-            crate::term::count(in_place, "policy", "policies"),
-            if in_place == 1 { "it was" } else { "they were" }
-        ));
-    }
 
+    let term = &ctx.term;
+    let names = Names { term, manifest };
+    let were_not = |n: usize| match n {
+        1 => "It was not restored",
+        _ => "They were not restored",
+    };
     if !skipped.is_empty() {
-        let (count, ids, them) = match skipped.len() {
-            1 => (
-                "1 policy was".to_string(),
-                "Its id looks like a command-line flag",
-                "it",
-            ),
-            n => (
-                format!("{n} policies were"),
-                "Their ids look like command-line flags",
-                "them",
-            ),
-        };
-        ctx.term.warn(&format!(
-            "{count} skipped. {ids}: {}. Seed or follow {them} manually",
-            crate::term::shortlist(&skipped)
+        term.warn(&format!(
+            "{} an id that looks like a command-line flag. {}:",
+            term::count(skipped.len(), "policy has", "policies have"),
+            were_not(skipped.len())
         ));
+        for policy in &skipped {
+            term.item(&format!("{} ({})", policy.id, policy.kind));
+        }
     }
     if !failed.is_empty() {
-        // `rad` printed its reason on stderr. This warning keeps a restore that put back no
-        // seeding policies from reading as a clean one.
-        ctx.term.warn(&format!(
-            "`rad` refused {}: {}. Those were not restored",
-            crate::term::count(failed.len(), "policy", "policies"),
-            crate::term::shortlist(&failed)
+        term.warn(&format!(
+            "rad refused {}. {}:",
+            term::count(failed.len(), "policy", "policies"),
+            were_not(failed.len())
         ));
+        let mut by_reason: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (policy, why) in &failed {
+            by_reason.entry(why).or_default().push(&policy.id);
+        }
+        for (why, ids) in by_reason {
+            names.list(&ids, |_| {});
+            term.quote("rad", why);
+        }
     }
-    skipped.extend(failed);
-    Ok(skipped)
+    let failed = failed.into_iter().map(|(policy, _)| policy);
+    skipped.into_iter().chain(failed).collect()
+}
+
+/// Prints every policy that is missing as the command that puts it back. None is left out,
+/// because without its block a node may fetch what the user had refused.
+fn report_lost_policies(ctx: &Ctx, lost: &PoliciesLost) {
+    let term = &ctx.term;
+    let lost = match lost {
+        PoliciesLost::These(lost) if lost.is_empty() => return,
+        PoliciesLost::These(lost) => lost,
+        PoliciesLost::Unknown => {
+            term.blank();
+            term.warn("the policies were not restored. Put them back before you start the node");
+            term.detail("see step 2 of the RESTORE.md inside the archive");
+            return;
+        }
+    };
+    let (safe, skipped): (Vec<_>, Vec<_>) = lost.iter().partition(|policy| policy.is_safe());
+    if !safe.is_empty() {
+        term.blank();
+        term.warn(&format!(
+            "{} not restored. Put {} back before you start the node:",
+            term::count(safe.len(), "policy was", "policies were"),
+            it_or_them(safe.len())
+        ));
+        for policy in &safe {
+            let words: Vec<String> = policy
+                .args
+                .iter()
+                .map(|arg| term::shell_word(arg))
+                .collect();
+            term.command(&rad_command(ctx, &words.join(" ")));
+        }
+    }
+    if !skipped.is_empty() {
+        term.blank();
+        term.warn(&format!(
+            "{} not restored, because the id looks like a command-line flag:",
+            term::count(skipped.len(), "policy was", "policies were")
+        ));
+        for policy in &skipped {
+            term.item(&format!("{} ({})", policy.id, policy.kind));
+        }
+    }
+}
+
+/// A `rad` command to print. It names a home that `--home` chose, because without it `rad`
+/// would work on the default one.
+fn rad_command(ctx: &Ctx, rest: &str) -> String {
+    match &ctx.global.home {
+        Some(home) => format!(
+            "RAD_HOME={} rad {rest}",
+            shell_quoted(&home.display().to_string())
+        ),
+        None => format!("rad {rest}"),
+    }
 }
 
 /// Whether the policy the archive lists for `id` is now in the home's database.
@@ -1707,26 +1779,6 @@ fn came_back(id: &str, archived: &Policies, installed: &Policies) -> bool {
         Some(wanted) => seeding(installed) == Some(wanted),
         None => following(archived).is_some_and(|wanted| following(installed) == Some(wanted)),
     }
-}
-
-/// Replays one policy row, unless its identifier is one `rad` would read as a flag.
-///
-/// A skipped row is this tool refusing a hostile archive, and a failed one is `rad` refusing
-/// a decision, so the two are kept apart.
-fn replay(
-    id: &str,
-    skipped: &mut Vec<String>,
-    failed: &mut Vec<String>,
-    put_back: impl FnOnce() -> Result<bool>,
-) -> Result<()> {
-    if !crate::rad::is_identifier(id) {
-        skipped.push(id.to_string());
-        return Ok(());
-    }
-    if !put_back()? {
-        failed.push(id.to_string());
-    }
-    Ok(())
 }
 
 /// What the report is about to say, decided before a word of it is printed.
@@ -1789,8 +1841,8 @@ enum Outcome {
     NothingCompared,
     /// Repositories to check before the node starts
     Unchecked(usize),
-    /// Policies that did not come back
-    PoliciesMissed(usize),
+    /// Policies that did not come back, and how many when that is known
+    PoliciesMissed(Option<usize>),
     PoliciesUnreadable,
     Fine,
 }
@@ -1801,7 +1853,7 @@ impl Outcome {
         restored: &Restored,
         verdict: &Verdict,
         wanted: NetworkCheck,
-        policies_missed: usize,
+        policies_lost: &PoliciesLost,
         has_readable_policies: bool,
     ) -> Self {
         let (dropped, unchecked) = (restored.dropped.len(), verdict.unchecked().len());
@@ -1815,8 +1867,11 @@ impl Outcome {
             Self::NothingCompared
         } else if unchecked > 0 {
             Self::Unchecked(unchecked)
-        } else if policies_missed > 0 {
-            Self::PoliciesMissed(policies_missed)
+        } else if policies_lost.is_any() {
+            Self::PoliciesMissed(match policies_lost {
+                PoliciesLost::These(lost) => Some(lost.len()),
+                PoliciesLost::Unknown => None,
+            })
         } else if !has_readable_policies {
             Self::PoliciesUnreadable
         } else {
@@ -1860,7 +1915,8 @@ impl Outcome {
                 "{restored}. Check {} before you start your node.",
                 repositories(n)
             ),
-            Self::PoliciesMissed(n) => {
+            Self::PoliciesMissed(None) => format!("{restored} without its policies."),
+            Self::PoliciesMissed(Some(n)) => {
                 format!(
                     "{restored} without {}.",
                     term::count(n, "policy", "policies")
@@ -1876,12 +1932,13 @@ impl Outcome {
 
 fn report(
     ctx: &Ctx,
+    args: &Restore,
     manifest: &Manifest,
     restored: &Restored,
     plans: &Plans,
-    policies_missed: &[String],
+    policies_lost: &PoliciesLost,
     is_replayable: bool,
-) -> Result<std::process::ExitCode> {
+) -> Result<Reported> {
     let verdict = Verdict::of(restored);
     let unchecked = verdict.unchecked();
     let signed_on_start = signed_on_start(ctx, manifest, &unchecked);
@@ -1915,9 +1972,14 @@ fn report(
         restored,
         &verdict,
         plans.wanted,
-        policies_missed.len(),
+        policies_lost,
         policies.is_ok(),
     );
+    let reported = Reported {
+        exit: outcome.exit_code(),
+        can_start: matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_))
+            && policies.is_ok(),
+    };
 
     if ctx.global.json {
         if let Err(e) = &policies {
@@ -1955,7 +2017,7 @@ fn report(
                 .collect::<Vec<_>>(),
             "notRestored": dropped,
         }))?;
-        return Ok(outcome.exit_code());
+        return Ok(reported);
     }
 
     let term = &ctx.term;
@@ -1992,11 +2054,20 @@ fn report(
             }
         });
         term.detail(
-            "the archive was not changed. Fix the error named above, then run this restore again \
-             with --force",
+            "the archive was not changed. Fix the error above, then run this restore again with \
+             --force",
         );
     }
-    report_comparison(&names, plans, &verdict, restored, &signed_on_start);
+    let again = cli::restore_again_from_env(args, &ctx.global, ctx.home.path());
+    report_lost_policies(ctx, policies_lost);
+    report_comparison(
+        &names,
+        plans,
+        &verdict,
+        restored,
+        &signed_on_start,
+        again.as_deref(),
+    );
     // Reported, never propagated, because an error would skip the rest of the report
     if let Err(e) = &policies {
         term.blank();
@@ -2018,7 +2089,10 @@ fn report(
         term.detail(&format!(
             "if you ever wrote in {one_of_them}, run this before you start your node:"
         ));
-        term.command(&format!("rad follow {}", manifest.identity.node_id));
+        term.command(&rad_command(
+            ctx,
+            &format!("follow {}", manifest.identity.node_id),
+        ));
         term.detail(
             "without that the download leaves your own work out, and your next push there splits \
              your history",
@@ -2026,37 +2100,20 @@ fn report(
     }
     names.report_what_agrees(plans, &verdict);
 
-    let can_start =
-        matches!(outcome, Outcome::Fine | Outcome::PoliciesMissed(_)) && policies.is_ok();
-    // Without the home `rad` would start the node of the default one
-    let start_node = match &ctx.global.home {
-        Some(home) => format!(
-            "RAD_HOME={} rad node start",
-            term::shell_quoted(&home.display().to_string())
-        ),
-        None => "rad node start".to_string(),
-    };
     // The archive knows only that a node ran when it was taken, so the warning is conditional.
     // Two nodes on one key split its history, so the stop comes first.
     if manifest.node.was_running {
         term.blank();
-        term.warn(&format!(
-            "if the machine this archive came from still runs its node, stop it before you {}",
-            match can_start {
-                true => format!("run `{start_node}`"),
-                false => "start your node".to_string(),
-            }
-        ));
-    } else if can_start {
-        term.blank();
-        term.detail("to start your node, run:");
-        term.command(&start_node);
+        term.warn(
+            "if the machine this archive came from still runs its node, stop it before you start \
+             your node",
+        );
     }
     // The step after this report starts on its own
     if !repos.is_empty() {
         term.blank();
     }
-    Ok(outcome.exit_code())
+    Ok(reported)
 }
 
 /// The seeded repositories a node will clone with this identity's own work left out.
@@ -2213,6 +2270,7 @@ fn report_comparison(
     verdict: &Verdict,
     restored: &Restored,
     signed: &[&str],
+    again: Option<&str>,
 ) {
     let term = names.term;
     if !verdict.split.is_empty() {
@@ -2226,17 +2284,21 @@ fn report_comparison(
             .split
             .iter()
             .any(|rid| restored.unkept.contains(*rid));
-        term.detail(&format!(
+        term.detail(
             "the network's copy was restored when there was one, because other nodes refuse the \
-             other side. {}",
-            match is_unkept {
-                true => {
-                    "Not all of what it lacks could be kept aside. Do not delete the archive, fix \
-                     what the warning above names, then run this restore again with --force"
-                }
-                false => "What it lacks is in the files below",
+             other side",
+        );
+        match is_unkept {
+            true => {
+                term.detail(
+                    "not all of what it lacks could be kept aside. Do not delete the archive",
+                );
+                term.detail(
+                    "fix what the warning above names, then run this restore again with --force",
+                );
             }
-        ));
+            false => term.detail("what it lacks is in the files below"),
+        }
     }
     if !restored.kept.is_empty() {
         term.blank();
@@ -2271,7 +2333,7 @@ fn report_comparison(
         report_unasked(names, plans, &verdict.ahead);
     }
     if !(verdict.not_checked.is_empty() && verdict.ahead.is_empty()) {
-        report_how_to_check(names, plans, verdict, restored, signed);
+        report_how_to_check(names, plans, verdict, restored, signed, again);
     }
 }
 
@@ -2304,7 +2366,9 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
 
     let say = |some: Vec<&str>, sentence: &dyn Fn(&str) -> String| {
         if !some.is_empty() {
-            term.detail(&sentence(&names.some_of(&some, listed)));
+            for line in sentence(&names.some_of(&some, listed)).lines() {
+                term.detail(line);
+            }
         }
     };
     say(pick(&|rid| restored.split.contains(rid)), &|them| {
@@ -2321,16 +2385,30 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
     );
     say(pick(&is_dropped), &|them| {
         format!(
-            "this restore could not restore {them}. What this home already holds may be older than \
+            "this restore could not restore {them}\nwhat this home already holds may be older than \
              the archive or the network"
         )
     });
     say(pick(&|rid| restored.unkept.contains(rid)), &|them| {
         format!("commits missing from this home's copy of {them} could not be kept aside")
     });
+    let is_unheard = |rid: &str| {
+        !fetched.has_an_answer(rid) && fetched.contacted_and_silent_about(rid).next().is_some()
+    };
+    let unheard = pick(&is_unheard);
+    if !unheard.is_empty() {
+        term.detail(&format!(
+            "no node in your config gave an answer about {}",
+            match unheard.len() == listed.len() {
+                true => them.to_string(),
+                false => names.some_of(&unheard, listed),
+            }
+        ));
+    }
     say(
         pick(&|rid| {
-            fetched.times_fetched(rid) == 0
+            !is_unheard(rid)
+                && fetched.times_fetched(rid) == 0
                 && !fetched.failed_about(rid).is_empty()
                 && fetched.shared_failure(rid).is_none()
         }),
@@ -2338,7 +2416,7 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
     );
     // Most often one node was away for all of them, so the nodes are named once
     let mut by_silent: BTreeMap<Vec<&str>, Vec<&str>> = BTreeMap::new();
-    for rid in listed {
+    for rid in listed.iter().filter(|rid| !is_unheard(rid)) {
         let silent: Vec<&str> = fetched.contacted_and_silent_about(rid).collect();
         by_silent.entry(silent).or_default().push(rid);
     }
@@ -2374,9 +2452,8 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
                  no node was asked"
             ),
             Unasked::NobodyAllowed => format!(
-                "{them} {is} private and none of the nodes in your config was allowed to have it \
-                 when the archive was taken, so no node was asked. A node that was allowed may \
-                 hold newer work"
+                "{them} {is} private and shared with none of the nodes in your config, so no node \
+                 was asked\na node that was allowed to have it may hold newer work"
             ),
             Unasked::NobodyNamed => {
                 format!("your config names no node to ask about {them}")
@@ -2390,6 +2467,7 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
         pick(&|rid| {
             !fetched.is_withheld(rid)
                 && fetched.times_fetched(rid) == 0
+                && !is_unheard(rid)
                 && fetched.failed_about(rid).is_empty()
                 && !fetched.is_answered(rid)
         }),
@@ -2433,6 +2511,7 @@ fn report_how_to_check(
     verdict: &Verdict,
     restored: &Restored,
     signed: &[&str],
+    again: Option<&str>,
 ) {
     let (term, fetched) = (names.term, &plans.fetched);
     let unchecked = verdict.unchecked();
@@ -2445,18 +2524,11 @@ fn report_how_to_check(
         ));
         names.list(&unchecked, |_| {});
     }
-    if signed.len() == unchecked.len() {
-        term.detail(&format!(
-            "starting your node signs your work again in {}. If another node has newer work of \
-             yours, that alone splits your history for good",
-            names.some_of(signed, &unchecked)
-        ));
-    } else if !signed.is_empty() {
+    if !signed.is_empty() {
         term.detail(
-            "starting your node signs your work again in the ones below. If another node has newer \
-             work of yours, that alone splits your history for good:",
+            "starting your node could split your history for good, if another node has newer work \
+             of yours",
         );
-        names.list(signed, |_| {});
     }
     // One that was not restored, or not from the network's copy, is left out of the advice about
     // the archive's copy, because a newer one may exist. The error that stopped it says what to do.
@@ -2466,22 +2538,15 @@ fn report_how_to_check(
                 && !restored.outdated.contains(*rid)
         })
         .collect();
+    let which = |some: &[&str]| match some.len() == unchecked.len() {
+        true => it_or_them(some.len()).to_string(),
+        false => names.some_of(some, &unchecked),
+    };
     if !compared.is_empty() {
-        let is_alone = |rid: &&str| why_unasked(names, rid) == Unasked::SharedWithNobody;
-        let what_changes_it = match compared.iter().any(is_alone) {
-            true => {
-                "you did not write in them, share them or start a node with this key anywhere \
-                 else, including from a Radicle folder you moved aside"
-            }
-            false => "you wrote nothing in them and no other machine of yours started its node",
-        };
-        let what_changes_it = match compared.len() {
-            1 => what_changes_it.replace("them", "it"),
-            _ => what_changes_it.to_string(),
-        };
         term.detail(&format!(
-            "nothing is newer in {} if, since {}, {what_changes_it}",
-            names.some_of(&compared, &unchecked),
+            "there is nothing to check if you wrote nothing in {} since {} and ran no other node \
+             with this key",
+            which(&compared),
             taken_on(names.manifest)
         ));
     }
@@ -2492,65 +2557,40 @@ fn report_how_to_check(
         .partition(|rid| fetched.is_answered(rid) || fetched.is_withheld(rid));
     // Another run can finish what this one could not
     settled.retain(|rid| !restored.unkept.contains(*rid));
-    let which = |some: &[&str]| match some.len() == unchecked.len() {
-        true => it_or_them(some.len()).to_string(),
-        false => names.some_of(some, &unchecked),
-    };
-    let clone_it = |some: &[&str]| match some.len() {
-        1 => "clone it into a new, empty RAD_HOME",
-        _ => "clone each one into a new, empty RAD_HOME",
-    };
-    const HOW: &str = "See \"Checking a repository yourself\" in the README";
+    const README: &str = "see \"Checking a repository yourself\" in the README";
     if !unanswered.is_empty() {
-        let never = "It never puts an older copy over a newer one";
+        let first = match (fetched.get_rad, &fetched.stopped) {
+            (Some(get_rad), _) => get_rad,
+            (None, Some(why)) => {
+                term.detail(&format!("the comparison stopped early: {why}"));
+                "fix that"
+            }
+            (None, None) => "connect to the internet",
+        };
         let them = which(&unanswered);
-        if let Some(get_rad) = fetched.get_rad {
-            term.detail(&format!(
-                "to check {them}, {get_rad} and run this restore again with --force. {never}"
-            ));
-        } else if let Some(why) = &fetched.stopped {
-            term.detail(&format!(
-                "the comparison stopped early: {why}. To check {them}, fix that and run this \
-                 restore again with --force. {never}"
-            ));
-        } else {
-            let again = match plans.wanted {
-                NetworkCheck::Wanted => "with --force",
-                NetworkCheck::Declined => "with --force and without --no-sync",
-            };
-            term.detail(&format!(
-                "to check {them}, connect to the internet and run this restore again {again}. \
-                 {never}"
-            ));
-            term.detail(&format!(
-                "if a node still gives no answer, {}. {HOW}",
-                clone_it(&unanswered)
-            ));
+        match again {
+            Some(command) => {
+                term.detail(&format!("to check {them}, {first} and run:"));
+                term.command(command);
+            }
+            None => term.detail(&format!(
+                "to check {them}, {first} and run this restore again {}",
+                match plans.wanted {
+                    NetworkCheck::Wanted => "with --force",
+                    NetworkCheck::Declined => "with --force and without --no-sync",
+                }
+            )),
+        }
+        if fetched.get_rad.is_none() && fetched.stopped.is_none() {
+            term.detail(&format!("if a node still gives no answer, {README}"));
         }
     }
     if !settled.is_empty() {
+        let them = which(&settled);
         term.detail(&format!(
-            "running this restore again changes nothing for {}. To check, {}. {HOW}",
-            which(&settled),
-            clone_it(&settled)
+            "running this restore again changes nothing for {them}"
         ));
-    }
-    let clones =
-        match unanswered.is_empty() || fetched.get_rad.is_some() || fetched.stopped.is_some() {
-            true => settled.len(),
-            false => settled.len() + unanswered.len(),
-        };
-    if clones > 0 {
-        term.detail(match clones {
-            1 => {
-                "if the clone holds work of yours that is missing from the restored repository, do \
-                 not start your node or write in it"
-            }
-            _ => {
-                "if a clone holds work of yours that is missing from the restored repository, do \
-                 not start your node or write in that repository"
-            }
-        });
+        term.detail(&format!("to check {them}, {README}"));
     }
     if unchecked
         .iter()
@@ -2618,18 +2658,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_policy_row_naming_a_flag_is_skipped_without_rad_ever_being_asked() {
-        let (mut skipped, mut failed) = (Vec::new(), Vec::new());
-        let mut asked = false;
-        replay("--help", &mut skipped, &mut failed, || {
-            asked = true;
-            Ok(true)
-        })
-        .expect("a skipped row is not an error");
+    fn a_restore_with_anything_left_to_do_neither_exits_0_nor_opens_with_a_check_mark() {
+        for bits in 0..32_u8 {
+            let has = |bit: u8| bits & (1 << bit) != 0;
+            let restored = Restored {
+                dropped: has(0).then(|| "rad:zA".to_string()).into_iter().collect(),
+                ..Restored::default()
+            };
+            let mut verdict = Verdict::of(&restored);
+            verdict.split.extend(has(1).then_some("rad:zB"));
+            verdict.ahead.extend(has(2).then_some("rad:zC"));
+            let lost = match has(3) {
+                true => PoliciesLost::Unknown,
+                false => PoliciesLost::These(Vec::new()),
+            };
+            let outcome = Outcome::of(&restored, &verdict, NetworkCheck::Wanted, &lost, !has(4));
 
-        assert!(!asked, "`rad` was asked about an identifier that is a flag");
-        assert_eq!(skipped, vec!["--help".to_string()]);
-        assert!(failed.is_empty());
+            let is_clean = bits == 0;
+            assert_eq!(outcome.mark() == Mark::Ok, is_clean, "{outcome:?}");
+            let exit = format!("{:?}", outcome.exit_code());
+            let expected = match is_clean {
+                true => std::process::ExitCode::SUCCESS,
+                false => std::process::ExitCode::from(EXIT_CHECKS_FAILED),
+            };
+            assert_eq!(exit, format!("{expected:?}"), "{outcome:?}");
+        }
     }
 
     /// All three answers about the object check, on a machine that can only see one.
@@ -2664,25 +2717,6 @@ mod tests {
             detail, None,
             "nothing to advise: which git ran is not known"
         );
-    }
-
-    #[test]
-    fn a_policy_row_rad_refuses_is_recorded_rather_than_dropped() {
-        // The bool is `rad`'s exit status, and a discarded one lets a restore lose every
-        // seeding policy at exit 0
-        let (mut skipped, mut failed) = (Vec::new(), Vec::new());
-        replay("rad:zAAA", &mut skipped, &mut failed, || Ok(false))
-            .expect("a refused row is reported, not raised");
-
-        assert_eq!(failed, vec!["rad:zAAA".to_string()]);
-        assert!(skipped.is_empty());
-    }
-
-    #[test]
-    fn a_policy_row_that_goes_back_is_recorded_nowhere() {
-        let (mut skipped, mut failed) = (Vec::new(), Vec::new());
-        replay("rad:zAAA", &mut skipped, &mut failed, || Ok(true)).expect("a good row replays");
-        assert!(skipped.is_empty() && failed.is_empty());
     }
 
     /// What `git config --list -z` prints for these settings, which is what the reader reads.

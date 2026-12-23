@@ -96,6 +96,59 @@ fn invocation_as_called<I: Iterator<Item = OsString>>(args: I) -> Invocation {
     }
 }
 
+/// The restore this process runs, as a command that runs it again to check what it could not.
+///
+/// `None` when the arguments cannot be repeated as they were, as with an archive that came
+/// through a pipe. The home is spelled out when `RAD_HOME` chose it, because in a shell
+/// without that variable `--force` would write over the default home.
+pub fn restore_again_from_env(
+    args: &Restore,
+    global: &Global,
+    home: &std::path::Path,
+) -> Option<String> {
+    let argv = invocation_as_called(std::env::args_os()).argv;
+    let words = argv.into_iter().skip(1).map(|word| word.into_string().ok());
+    let words: Vec<String> = words.collect::<Option<_>>()?;
+    let is_home_from_env = global.home.is_none() && std::env::var_os("RAD_HOME").is_some();
+    restore_again(args, words, is_home_from_env.then_some(home))
+}
+
+fn restore_again(
+    args: &Restore,
+    words: Vec<String>,
+    home: Option<&std::path::Path>,
+) -> Option<String> {
+    let names_a_pipe = |word: &String| {
+        let path = word.split_once('=').map_or(word.as_str(), |(_, path)| path);
+        path == "-" || path.starts_with("/dev/") || path.starts_with("/proc/")
+    };
+    if args.words || words.iter().any(names_a_pipe) {
+        return None;
+    }
+    let options_end = words
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(words.len());
+    let (options, operands) = words.split_at(options_end);
+    let mut again: Vec<String> = options
+        .iter()
+        .filter(|word| !["--no-sync", "--no-reconcile"].contains(&word.as_str()))
+        .cloned()
+        .collect();
+    if let Some(home) = home {
+        again.extend(["--home".to_string(), home.to_str()?.to_string()]);
+    }
+    if !args.force {
+        again.push("--force".to_string());
+    }
+    again.extend_from_slice(operands);
+    let words: Vec<String> = again
+        .iter()
+        .map(|word| crate::term::shell_word(word))
+        .collect();
+    Some(format!("rad backup {}", words.join(" ")))
+}
+
 /// A command line, and the name to show it under.
 struct Invocation {
     argv: Vec<OsString>,
@@ -149,6 +202,10 @@ pub struct Global {
     /// Print nothing but errors.
     #[arg(long, short = 'q', global = true)]
     pub quiet: bool,
+
+    /// Also print what `rad` and `systemctl` say while they work.
+    #[arg(long, short = 'v', global = true, conflicts_with = "quiet")]
+    pub verbose: bool,
 
     /// Turn off colour. Setting NO_COLOR does the same.
     #[arg(long, global = true)]

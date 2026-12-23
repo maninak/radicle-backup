@@ -8,6 +8,8 @@ use crate::error::{Error, Result};
 pub enum Verbosity {
     Quiet,
     Normal,
+    /// Everything `rad` and `systemctl` say is shown too.
+    Verbose,
 }
 
 /// How a repository or a whole run came out, as the sign in front of its line.
@@ -67,7 +69,7 @@ impl Term {
     /// Prints progress and status to stderr, so `--stdout` archives and `--json` reports pipe
     /// clean. `--quiet` drops it.
     fn narrate(&self, line: &str) {
-        if self.verbosity == Verbosity::Normal {
+        if self.verbosity != Verbosity::Quiet {
             self.always(line);
         }
     }
@@ -194,6 +196,13 @@ impl Term {
         self.narrate(&self.dim(&format!("  {}", visible(text))));
     }
 
+    /// A hint that only `--verbose` shows.
+    pub fn verbose(&self, text: &str) {
+        if self.verbosity == Verbosity::Verbose {
+            self.hint(text);
+        }
+    }
+
     /// The lines under a `warn` or a `fail` that say what it means and what to do next. Never
     /// swallowed by `--quiet`, and not dim, because the user has to act on them.
     pub fn detail(&self, text: &str) {
@@ -210,7 +219,7 @@ impl Term {
 
     /// Whether [`Term::picture`] draws: not under `--quiet`, and only on a terminal.
     pub fn shows_pictures(&self) -> bool {
-        self.verbosity == Verbosity::Normal && self.is_stderr_a_terminal
+        self.verbosity != Verbosity::Quiet && self.is_stderr_a_terminal
     }
 
     /// Prints a picture drawn in block characters, such as a QR code, exactly as given.
@@ -376,6 +385,15 @@ pub fn is_or_are(n: usize) -> &'static str {
 /// Quotes `text` as one word for a POSIX shell.
 pub fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Quotes `text` as one shell word when it needs quoting, so a command pastes as printed.
+pub fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
+    match text.chars().all(plain) && !text.is_empty() {
+        true => text.to_string(),
+        false => shell_quoted(text),
+    }
 }
 
 /// Whole days between two instants, negative when `from` is ahead of `to`.

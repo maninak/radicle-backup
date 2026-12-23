@@ -72,17 +72,6 @@ impl Policies {
     pub fn is_empty(&self) -> bool {
         self.seeding.is_empty() && self.following.is_empty()
     }
-
-    /// Every row's identifier, sorted and listed once each.
-    pub fn identifiers(&self) -> Vec<String> {
-        self.seeding
-            .iter()
-            .map(|policy| policy.rid.clone())
-            .chain(self.following.iter().map(|policy| policy.nid.clone()))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
 }
 
 /// Copies a live database consistently through SQLite's online backup API.
