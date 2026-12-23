@@ -156,6 +156,8 @@ Taking the default archive of a home with four repositories, two of them private
 
 The two private repositories were saved. The two public ones are on other nodes, so they were left out. A plain-text note is written beside every archive as `<name>.README.txt`, saying what the file is and how to open it, for whoever finds it without this tool.
 
+With `-v` a run also prints what `rad` and `systemctl` said, each line behind the program's name.
+
 ### Exit codes
 
 | Code | Meaning |

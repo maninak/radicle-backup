@@ -105,11 +105,11 @@ mod platform {
     /// dependency-free way to set an ACL turns up.
     fn announce(path: &Path) {
         ANNOUNCED.call_once(|| {
-            eprintln!(
-                "! {}: this system cannot restrict a file to one user. The file gets the \
+            crate::term::warn_without_a_term(&format!(
+                "{}: this system cannot restrict a file to one user. The file gets the \
                  permissions of its folder. Keep archives and keys inside your own user folder",
                 path.display()
-            );
+            ));
         });
     }
 

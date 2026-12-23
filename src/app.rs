@@ -38,8 +38,7 @@ pub fn main() -> ExitCode {
     match run(&cli, term) {
         Ok(code) => code,
         Err(error) => {
-            let mut stderr = std::io::stderr();
-            let _ = writeln!(stderr, "✗ {}", crate::term::visible(&error.to_string()));
+            term.error(&error.to_string());
             error.exit_code()
         }
     }

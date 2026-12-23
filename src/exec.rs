@@ -27,6 +27,7 @@ enum Secrets {
 
 /// The trimmed stdout and stderr of a finished program, whatever its exit status.
 pub struct Spoken {
+    pub is_success: bool,
     pub stdout: String,
     pub stderr: String,
 }
@@ -39,6 +40,8 @@ pub struct Tool {
     secrets: Secrets,
     /// The Radicle key's passphrase as the user typed it, when the environment has none
     key_passphrase: Option<zeroize::Zeroizing<String>>,
+    /// Whether `--verbose` shows what the program prints
+    is_overheard: bool,
 }
 
 /// The result of a yes-or-no probe.
@@ -85,6 +88,16 @@ impl Tool {
             home: Some(home.to_path_buf()),
             secrets: Secrets::Only(crate::crypt::Protects::RadicleKey),
             key_passphrase: None,
+            is_overheard: false,
+        }
+    }
+
+    /// The same program, whose output is text for a person and is shown under `--verbose`.
+    /// Never for a call whose output is data or can hold a secret.
+    pub fn overheard(&self) -> Self {
+        Self {
+            is_overheard: true,
+            ..self.clone()
         }
     }
 
@@ -122,6 +135,7 @@ impl Tool {
             home: None,
             secrets: Secrets::None,
             key_passphrase: None,
+            is_overheard: false,
         }
     }
 
@@ -132,6 +146,7 @@ impl Tool {
             home: None,
             secrets: Secrets::None,
             key_passphrase: None,
+            is_overheard: false,
         }
     }
 
@@ -179,6 +194,7 @@ impl Tool {
     pub fn spoken<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Spoken> {
         let finished = self.raw(args)?;
         Ok(Spoken {
+            is_success: finished.status.success(),
             stdout: String::from_utf8_lossy(&finished.stdout).trim().to_string(),
             stderr: String::from_utf8_lossy(&finished.stderr).trim().to_string(),
         })
@@ -228,11 +244,12 @@ impl Tool {
         })
     }
 
-    /// Runs the program with its output visible and returns whether it succeeded.
+    /// Runs a program that asks its own question at the terminal, with its output visible, and
+    /// returns whether it succeeded.
     ///
     /// The child's stdout goes to this process's stderr, because under `--stdout` this
     /// process's stdout is the archive, and a stray line there corrupts it unnoticed.
-    pub fn passthrough<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<bool> {
+    pub fn asking_at_the_terminal<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<bool> {
         let status = self
             .command(args)
             .stdout(Stdio::from(io::stderr()))
@@ -301,13 +318,30 @@ impl Tool {
     }
 
     fn raw<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output> {
-        self.command(args)
+        let finished = self
+            .command(args)
             .stdin(Stdio::null())
             .output()
             .map_err(|source| Error::Spawn {
                 program: self.program.to_string_lossy().into_owned(),
                 source,
-            })
+            })?;
+        if self.is_overheard {
+            // `RAD` can name `rad` by a long path
+            let program = match self.home {
+                Some(_) => "rad".into(),
+                None => self.program.to_string_lossy(),
+            };
+            crate::term::overhear(
+                &program,
+                &self.command_line(args),
+                &[
+                    &String::from_utf8_lossy(&finished.stdout),
+                    &String::from_utf8_lossy(&finished.stderr),
+                ],
+            );
+        }
+        Ok(finished)
     }
 
     fn failure<S: AsRef<OsStr>>(&self, args: &[S], finished: &Output) -> Error {

@@ -137,22 +137,28 @@ impl Rad {
         Ok(self.tool.output(&["--version"])?.trim().to_string())
     }
 
-    pub fn stop_node(&self) -> Result<bool> {
-        self.tool.passthrough(&["node", "stop"])
+    /// Asks the node to stop. Returns what `rad` said when it failed.
+    pub fn stop_node(&self) -> Result<Option<String>> {
+        self.tool.overheard().refused(&["node", "stop"])
     }
 
-    /// Asks the node to stop without a word to the user. Returns what `rad` said when it failed.
-    pub fn stop_node_quietly(&self) -> Result<Option<String>> {
-        self.tool.refused(&["node", "stop"])
+    /// Asks the node to stop, and returns all that `rad` said, because it can print an error
+    /// and still exit 0.
+    pub fn stop_node_and_listen(&self) -> Result<crate::exec::Spoken> {
+        self.tool.overheard().spoken(&["node", "stop"])
     }
 
-    pub fn start_node(&self) -> Result<bool> {
-        self.tool.for_node_start().passthrough(&["node", "start"])
+    /// Starts the node. Returns what `rad` said when it failed.
+    pub fn start_node(&self) -> Result<Option<String>> {
+        let tool = self.tool.for_node_start().overheard();
+        tool.refused(&["node", "start"])
     }
 
-    /// Starts the node without a word to the user. Returns what `rad` said when it failed.
-    pub fn start_node_quietly(&self) -> Result<Option<String>> {
-        self.tool.for_node_start().refused(&["node", "start"])
+    /// Starts the node with `rad`'s own question for the key's passphrase on the terminal, and
+    /// returns whether it started.
+    pub fn start_node_asking(&self) -> Result<bool> {
+        let tool = self.tool.for_node_start();
+        tool.asking_at_the_terminal(&["node", "start"])
     }
 
     /// What a repository's identity document says about it.
@@ -189,6 +195,7 @@ impl Rad {
     /// success, so [`Self::node_status`] has the answer.
     pub fn connect(&self, address: &str, timeout: &str) -> Result<Option<String>> {
         self.tool
+            .overheard()
             .refused(&["node", "connect", address, "--timeout", timeout])
     }
 
@@ -200,7 +207,7 @@ impl Rad {
     /// Fetches a repository from the node named. Returns what `rad` printed,
     /// because it exits 0 with nothing fetched.
     pub fn fetch(&self, rid: &str, node_id: &str, timeout: &str) -> Result<crate::exec::Spoken> {
-        self.tool.spoken(&[
+        self.tool.overheard().spoken(&[
             "sync",
             rid,
             "--fetch",
@@ -239,6 +246,7 @@ impl Rad {
     /// said when it failed.
     pub fn seed_whole(&self, rid: &str) -> Result<Option<String>> {
         self.tool
+            .overheard()
             .refused(&["seed", rid, "--scope", "all", "--no-fetch"])
     }
 
@@ -247,7 +255,7 @@ impl Rad {
         if !policy.is_safe() {
             return Ok(Some("its id looks like a command-line flag".to_string()));
         }
-        self.tool.refused(&policy.args)
+        self.tool.overheard().refused(&policy.args)
     }
 
     /// Writes a new `config.json` with the alias the node announces.
@@ -261,7 +269,7 @@ impl Rad {
     /// Creates or upgrades the collaborative object database, which `rad issue cache` needs.
     /// `None` when it worked, else what `rad` said.
     pub fn migrate_cobs(&self) -> Result<Option<String>> {
-        self.tool.refused(&["cob", "migrate"])
+        self.tool.overheard().refused(&["cob", "migrate"])
     }
 
     /// Rebuilds the cache `rad issue list` or `rad patch list` reads, for one repository.
@@ -270,6 +278,7 @@ impl Rad {
     /// Never `--storage`: rad 1.10.3 still demands a working copy in the current directory.
     pub fn recache(&self, kind: Cached, rid: &str) -> Result<Option<String>> {
         self.tool
+            .overheard()
             .refused(&[kind.subcommand(), "cache", &format!("--repo={rid}")])
     }
 }

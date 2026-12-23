@@ -248,11 +248,11 @@ fn timed_work_factor() -> Result<u8> {
                 Ok(target)
             } else {
                 #[cfg(feature = "cli")]
-                eprintln!(
-                    "! age reported a scrypt work factor of {target} for this machine, which it \
+                crate::term::warn_without_a_term(&format!(
+                    "age reported a scrypt work factor of {target} for this machine, which it \
                      never should, so {} MiB of memory is the starting point instead",
                     scrypt_memory(FALLBACK_WORK_FACTOR) >> 20
-                );
+                ));
                 Ok(FALLBACK_WORK_FACTOR)
             }
         }
@@ -279,12 +279,12 @@ fn fitted_work_factor() -> Result<u8> {
     if let (true, Some(free)) = (lowered, free) {
         let used = scrypt_memory(work_factor) >> 20;
         let full = scrypt_memory(timed.min(MAX_WRITTEN_WORK_FACTOR)) >> 20;
-        eprintln!(
-            "! {free}, so the passphrase is stretched with {used} MiB of memory instead of \
+        crate::term::warn_without_a_term(&format!(
+            "{free}, so the passphrase is stretched with {used} MiB of memory instead of \
              {full} MiB, which makes it easier to guess. {} and run again for the full \
              {full} MiB",
             free.way_to_more()
-        );
+        ));
     }
     Ok(work_factor)
 }
@@ -373,20 +373,20 @@ fn free_memory() -> Option<FreeMemory> {
     let machine = machine
         .inspect_err(|reason| {
             MACHINE_ANNOUNCED.call_once(|| {
-                eprintln!(
-                    "! {reason}, so scrypt's memory is not checked against this machine's free \
+                crate::term::warn_without_a_term(&format!(
+                    "{reason}, so scrypt's memory is not checked against this machine's free \
                      memory"
-                );
+                ));
             });
         })
         .ok();
     let limit = read_cgroup_room()
         .inspect_err(|reason| {
             LIMIT_ANNOUNCED.call_once(|| {
-                eprintln!(
-                    "! {reason}, so scrypt's memory is not checked against a memory limit on \
+                crate::term::warn_without_a_term(&format!(
+                    "{reason}, so scrypt's memory is not checked against a memory limit on \
                      this process, such as a container's"
-                );
+                ));
             });
         })
         .ok()
@@ -687,25 +687,25 @@ pub fn decrypting_reader<'a, R: Read + Seek + 'a>(
             if let Some(free) = free_memory()
                 && scrypt_memory(required) > free.bytes
             {
-                eprintln!(
-                    "! checking the passphrase needs {} MiB and {free} without swap, so it may \
+                crate::term::warn_without_a_term(&format!(
+                    "checking the passphrase needs {} MiB and {free} without swap, so it may \
                      take minutes or fail. If it does, {} or open the archive on a machine with \
                      more free memory",
                     scrypt_memory(required) >> 20,
                     free.way_to_more().to_lowercase()
-                );
+                ));
             }
             identity.set_max_work_factor(required);
             // Announced, because nothing else is printed while scrypt runs. Only the CLI has a
             // terminal to announce it on
             #[cfg(feature = "cli")]
             if required > work.target.saturating_add(4) {
-                eprintln!(
-                    "! this machine is slower than the one that wrote the archive. Checking the \
+                crate::term::warn_without_a_term(&format!(
+                    "this machine is slower than the one that wrote the archive. Checking the \
                      passphrase takes about {} and {} MiB of memory",
                     rough_duration(1u64 << (required - work.target)),
                     1u64 << (required - 10)
-                );
+                ));
             }
         }
         let reader = decryptor

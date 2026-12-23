@@ -1,6 +1,7 @@
 //! Terminal output, where `--quiet`, `--json` and colour detection are decided.
 
 use std::io::{self, IsTerminal, Write};
+use std::sync::{Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 
@@ -22,6 +23,7 @@ pub enum Mark {
     Fail,
 }
 
+#[derive(Clone, Copy)]
 pub struct Term {
     uses_colour: bool,
     /// Whether stderr is a terminal, where a picture in block characters can be seen. In a
@@ -30,6 +32,44 @@ pub struct Term {
     is_interactive: bool,
     verbosity: Verbosity,
     assumes_yes: bool,
+}
+
+/// The run's own `Term`, for code that is handed none, such as a `Drop` or a program's runner.
+/// Unset until the first one is made, and then everything below prints plain or not at all.
+static OF_THIS_RUN: OnceLock<Term> = OnceLock::new();
+
+/// Prints a warning from code that holds no `Term`.
+pub fn warn_without_a_term(text: &str) {
+    match OF_THIS_RUN.get() {
+        Some(term) => term.warn(text),
+        None => eprintln!("! {}", visible(text)),
+    }
+}
+
+/// Shows what another program printed, when `--verbose` asks for it. A command that is asked
+/// again and again is shown only when it says something new.
+pub fn overhear(program: &str, command: &str, said: &[&str]) {
+    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+    let Some(term) = (OF_THIS_RUN.get()).filter(|term| term.verbosity == Verbosity::Verbose) else {
+        return;
+    };
+    let heard = (command.to_string(), said.concat());
+    let mut last = LAST.lock().unwrap_or_else(|broken| broken.into_inner());
+    if last.as_ref() == Some(&heard) {
+        return;
+    }
+    for text in said {
+        term.quote(program, text.trim());
+    }
+    *last = Some(heard);
+}
+
+/// What another program said, as lines to put under an error.
+pub fn quoted(program: &str, said: &str) -> String {
+    said.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| format!("\n{program}: {line}"))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -51,13 +91,15 @@ impl Term {
         // NO_COLOR is honoured for any non-empty value, per the no-color.org convention
         let no_colour_env = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
         let is_stderr_a_terminal = io::stderr().is_terminal();
-        Self {
+        let term = Self {
             uses_colour: is_stderr_a_terminal && !no_colour_env && !force_no_colour,
             is_stderr_a_terminal,
             is_interactive,
             verbosity,
             assumes_yes,
-        }
+        };
+        let _ = OF_THIS_RUN.set(term);
+        term
     }
 
     /// Whether a question from a program this one starts is seen and can be answered. `rad` asks
@@ -122,6 +164,16 @@ impl Term {
 
     pub fn fail(&self, text: &str) {
         self.always(&self.marked(Mark::Fail, &visible(text)));
+    }
+
+    /// The error that ends a run. Its first line says what happened, and the ones after it
+    /// what to do.
+    pub fn error(&self, text: &str) {
+        let mut lines = text.lines();
+        self.fail(lines.next().unwrap_or_default());
+        for line in lines {
+            self.detail(line);
+        }
     }
 
     pub fn warn(&self, text: &str) {

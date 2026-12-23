@@ -421,9 +421,7 @@ impl<'a> Running<'a> {
     fn start(ctx: &'a Ctx, home: &'a Home, rad: &'a Rad) -> std::result::Result<Self, String> {
         // Held before the start is judged, so a node that is only slow is still stopped
         let node = Self { ctx, home, rad };
-        let refused = rad
-            .start_node_quietly()
-            .unwrap_or_else(|e| Some(e.one_line()));
+        let refused = rad.start_node().unwrap_or_else(|e| Some(e.one_line()));
         if refused.is_none() && node.wait_until(|state| state.is_running()) {
             return Ok(node);
         }
@@ -457,7 +455,7 @@ impl Drop for Running<'_> {
         if self.home.probe_node_state().is_stopped() {
             return;
         }
-        let stopped = matches!(self.rad.stop_node_quietly(), Ok(None));
+        let stopped = matches!(self.rad.stop_node(), Ok(None));
         if !(stopped && self.wait_until(|state| state.is_stopped())) {
             self.ctx
                 .term

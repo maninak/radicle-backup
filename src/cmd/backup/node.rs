@@ -29,6 +29,8 @@ pub(super) struct NodeGuard<'a> {
     /// the node may have been running.
     pub(super) why_running_is_unknown: Option<String>,
     pub(super) was_stopped_by_backup: bool,
+    /// Whether `rad` has to ask for the key's passphrase to start the node again.
+    does_start_ask: bool,
     /// Whether the node this run stopped did not come back.
     pub(super) is_left_down: bool,
 }
@@ -53,7 +55,13 @@ impl NodeGuard<'_> {
             return;
         };
         self.ctx.term.step("starting your node again");
-        let has_started = matches!(rad.start_node(), Ok(true));
+        let (has_started, why) = match self.does_start_ask {
+            true => (matches!(rad.start_node_asking(), Ok(true)), None),
+            false => match rad.start_node() {
+                Ok(why) => (why.is_none(), why),
+                Err(e) => (false, Some(e.one_line())),
+            },
+        };
         // The socket decides, because `rad` gives up on a slow node after six seconds and can
         // report one that is gone a moment later
         self.is_left_down = match self.ctx.home.probe_node_state() {
@@ -65,9 +73,13 @@ impl NodeGuard<'_> {
             self.ctx
                 .term
                 .warn("the node this run stopped did not start again");
+            if let Some(why) = why {
+                self.ctx.term.quote("rad", &why);
+            }
             let home = self.ctx.home.path().display().to_string();
-            self.ctx.term.detail(&format!(
-                "start it with `RAD_HOME={} rad node start`",
+            self.ctx.term.detail("to start it, run:");
+            self.ctx.term.command(&format!(
+                "RAD_HOME={} rad node start",
                 term::shell_quoted(&home)
             ));
         }
@@ -120,6 +132,7 @@ pub(super) fn quiesce<'a>(
             was_running: false,
             why_running_is_unknown,
             was_stopped_by_backup: false,
+            does_start_ask: false,
             is_left_down: false,
         });
     }
@@ -144,6 +157,7 @@ pub(super) fn quiesce<'a>(
             was_running: true,
             why_running_is_unknown,
             was_stopped_by_backup: false,
+            does_start_ask: false,
             is_left_down: false,
         });
     }
@@ -157,6 +171,7 @@ pub(super) fn quiesce<'a>(
             "install rad, or stop the node yourself and run again",
         )
     })?;
+    let mut does_start_ask = false;
     if secret.protection().is_encrypted() {
         match crate::crypt::key_passphrase_from_env() {
             Some(given) => match secret.seed(Some(&given)) {
@@ -178,13 +193,14 @@ pub(super) fn quiesce<'a>(
                      runs your node, stop that service around the backup instead",
                 ));
             }
-            None => {}
+            None => does_start_ask = true,
         }
     }
     ctx.term.step("stopping your node");
     // The exit status matters, because a failed stop would otherwise cost the whole timeout
     // watching a socket that never closes
-    let stop_accepted = rad.stop_node()?;
+    let answer = rad.stop_node_and_listen()?;
+    let stop_accepted = answer.is_success;
 
     // The guard exists from the moment the stop is asked, because `rad node stop` can succeed
     // while the socket outlives the deadline
@@ -194,6 +210,7 @@ pub(super) fn quiesce<'a>(
         was_running: true,
         why_running_is_unknown: why_running_is_unknown.clone(),
         was_stopped_by_backup: true,
+        does_start_ask,
         is_left_down: false,
     };
 
@@ -221,23 +238,24 @@ pub(super) fn quiesce<'a>(
         Some(doubt) => format!("the node could not be asked whether it stopped ({doubt})"),
         None => "the node is still serving its control socket".to_string(),
     };
+    let said = term::quoted("rad", &[answer.stderr, answer.stdout].join("\n"));
     Err(if stop_accepted {
         Error::refused(
-            format!("{still_up} after being asked to stop"),
+            format!("{still_up} after being asked to stop{said}"),
             match why_running_is_unknown.is_some() {
                 // The stop may have worked unseen, so the node starts again on the way out and
                 // the advice targets the real fault
                 true => {
                     "check who owns the node directory and its control socket, then run \
-                         again; the node is being started again in case the stop did work"
+                         again\nthe node is being started again in case the stop did work"
                 }
                 false => "stop it manually and run again, or run without --stop-node",
             },
         )
     } else {
         Error::refused(
-            format!("`rad node stop` failed, and {still_up}"),
-            "read what it said above, stop it manually, or run without --stop-node",
+            format!("`rad node stop` failed, and {still_up}{said}"),
+            "stop it manually and run again, or run without --stop-node",
         )
     })
 }

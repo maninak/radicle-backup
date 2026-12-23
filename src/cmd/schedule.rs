@@ -7,6 +7,7 @@ use crate::cli::Schedule;
 use crate::cmd::Ctx;
 use crate::error::{Error, Result};
 use crate::exec::Tool;
+use crate::term;
 
 /// The header stamped into every unit this command writes, which tells a unit it may replace
 /// from a hand-written one.
@@ -61,10 +62,16 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
     }
     if args.off {
         // A failed disable leaves the timer running nightly, so it must not report success
-        if !systemctl.passthrough(&["--user", "disable", "--now", TIMER])? {
+        if let Some(why) = systemctl
+            .overheard()
+            .refused(&["--user", "disable", "--now", TIMER])?
+        {
             return Err(Error::refused(
-                format!("systemd would not disable {TIMER}, so the timer may still be armed"),
-                "run `systemctl --user disable --now rad-backup.timer` to see what it objects to",
+                format!(
+                    "systemd would not disable {TIMER}, so the timer may still be armed{}",
+                    term::quoted("systemctl", &why)
+                ),
+                "fix that, then run `rad backup schedule --off` again",
             ));
         }
         ctx.term
@@ -115,18 +122,28 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
 
     // `enable` is where systemd parses OnCalendar=, so a rejected schedule fails here and
     // ignoring these answers would report a backup scheduled on a timer systemd never loaded
-    if !systemctl.passthrough(&["--user", "daemon-reload"])? {
-        return Err(Error::refused(
-            "systemd would not reload its unit files, so the timer was not installed",
-            "run `systemctl --user daemon-reload` to see what it objects to",
-        ));
-    }
-    if !systemctl.passthrough(&["--user", "enable", "--now", TIMER])? {
+    if let Some(why) = systemctl
+        .overheard()
+        .refused(&["--user", "daemon-reload"])?
+    {
         return Err(Error::refused(
             format!(
-                "systemd would not enable {TIMER}, so no backup is scheduled; `{}` is the \
-                 likeliest thing it rejected",
-                args.every
+                "systemd would not reload its unit files, so the timer was not installed{}",
+                term::quoted("systemctl", &why)
+            ),
+            "fix that, then run this again",
+        ));
+    }
+    if let Some(why) = systemctl
+        .overheard()
+        .refused(&["--user", "enable", "--now", TIMER])?
+    {
+        return Err(Error::refused(
+            format!(
+                "systemd would not enable {TIMER}, so no backup is scheduled. `{}` is the \
+                 likeliest thing it rejected{}",
+                args.every,
+                term::quoted("systemctl", &why)
             ),
             "run `systemd-analyze calendar '<expression>'` to check the schedule, then try again",
         ));

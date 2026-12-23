@@ -57,7 +57,7 @@ fn clear(folder: &Path) {
         // Only a restore starts a node, and only in a home of its own. Any other command leaves
         // the socket alone, because `RAD_SOCKET` may name the user's node.
         match home.path().is_dir() && answers(&socket) {
-            true => drop(rad.stop_node_quietly()),
+            true => drop(rad.stop_node()),
             false => drop(std::fs::remove_dir_all(folder)),
         }
         std::thread::sleep(STOP_POLL);
@@ -100,10 +100,10 @@ impl Watch {
         };
         let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
         let unprotected = |what: &str, why: String| {
-            eprintln!(
-                "! {what}: {why}. If this run is killed, delete {} yourself",
+            crate::term::warn_without_a_term(&format!(
+                "{what}: {why}. If this run is killed, delete {} yourself",
                 folder.display()
-            );
+            ));
         };
         let note = write_note(&folder)
             .map_err(|e| unprotected("the working folder could not be noted", e.to_string()))
@@ -206,10 +206,10 @@ pub fn sweep(beside: &Path) -> Vec<Leftover> {
         } else if is_dead {
             if folder.exists() && Scratch::is_one(&folder) {
                 match std::fs::remove_dir_all(&folder) {
-                    Ok(()) => eprintln!(
-                        "! deleted {}, which a run that was stopped left behind",
+                    Ok(()) => crate::term::warn_without_a_term(&format!(
+                        "deleted {}, which a run that was stopped left behind",
                         folder.display()
-                    ),
+                    )),
                     Err(_) => left.push(Leftover::Unknown(folder.clone())),
                 }
             }

@@ -477,11 +477,11 @@ impl Drop for Scratch {
         if let Err(e) = std::fs::remove_dir_all(&self.path) {
             // Working files can hold repository data, so a failed removal is reported though
             // nothing can be done about it here
-            eprintln!(
-                "! could not remove the working directory {}: {e}. It may hold copies of your \
+            crate::term::warn_without_a_term(&format!(
+                "could not remove the working directory {}: {e}. It may hold copies of your \
                  data. Delete it yourself",
                 self.path.display()
-            );
+            ));
         }
         self.watch.done();
     }

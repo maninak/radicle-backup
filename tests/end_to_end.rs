@@ -560,7 +560,7 @@ case "$1 $2" in
 	# rad returns once the node answers
 	until [ -S "$root/s" ]; do sleep 0.01; done
 	;;
-"node stop") rm "$root/up" ;;
+"node stop") rm "$root/up"; echo "Node stopped" ;;
 "node status") for seed in $(connected); do echo "│ $seed ✓"; done ;;
 "seed rad:"*) [ "$3 $4" = "--scope all" ] ;;
 "issue cache" | "patch cache") [ -n "$RAD_PASSPHRASE" ] || {{ echo "✗ Error: no ssh-agent"; exit 1; }} ;;
@@ -1266,12 +1266,15 @@ fn a_backup_whose_node_did_not_start_again_exits_3_and_says_how_to_start_it() {
     let ran = network.stopping_the_node().output();
     let ran = ran.expect("rad-backup runs");
     assert_success(&ran, "a backup whose node came back");
+    assert!(!stderr(&ran).contains("Node stopped"), "{}", stderr(&ran));
     assert!(fixture.path("up").exists(), "{}", stderr(&ran));
 
     fixture.unlock_key();
-    let ran = network.stopping_the_node().output();
+    let ran = network.stopping_the_node().arg("-v").output();
     let ran = ran.expect("rad-backup runs");
     assert_success(&ran, "a backup of a key without a passphrase");
+    let heard = format!("\n{:6}rad: Node stopped\n", "");
+    assert!(stderr(&ran).contains(&heard), "{}", stderr(&ran));
     assert!(fixture.path("up").exists(), "{}", stderr(&ran));
 
     // `rad` says it started the node, and the node is gone right after
