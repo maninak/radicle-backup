@@ -349,10 +349,8 @@ const SCRATCH_PREFIX: &str = ".rad-backup-";
 /// A directory for working files, removed when it goes out of scope.
 ///
 /// Database snapshots and git bundles become files here first, because tar needs a size before
-/// it takes content. Callers create it beside their output, on a filesystem the user chose, so
-/// a private repository stays out of a shared temporary directory. `backup --stdout` has no
-/// output directory, so it uses the system's temporary one unless `--temp-dir` is given. Work
-/// that unpacks the key uses [`beside_the_home`] instead.
+/// it takes content. They can hold the key or a private repository, so callers create it in
+/// [`beside_the_home`].
 pub struct Scratch {
     path: PathBuf,
     watch: crate::leftover::Watch,
@@ -440,6 +438,29 @@ impl Scratch {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// `error`, or one that names this folder and the way out when it says the disk is full,
+    /// because SQLite and git name neither.
+    pub fn named_if_full(&self, error: Error) -> Error {
+        let said = error.to_string();
+        if ![
+            "disk is full",
+            "No space left on device",
+            "Out of diskspace",
+        ]
+        .iter()
+        .any(|full| said.contains(full))
+        {
+            return error;
+        }
+        Error::refused(
+            format!(
+                "the disk with the working files is full: {}",
+                self.path.parent().unwrap_or(&self.path).display()
+            ),
+            PICK_A_TEMP_DIR,
+        )
     }
 
     /// Whether a path is a directory with the name a run gives its working directory.
@@ -573,6 +594,8 @@ mod tests {
             repo_selection: "mine".to_string(),
             entries: 0,
             bytes: 0,
+            file_size: None,
+            is_incomplete: false,
             is_encrypted: true,
             carried: Default::default(),
             described: Default::default(),

@@ -157,11 +157,9 @@ pub struct Global {
     /// Where to put temporary working files while a command runs.
     ///
     /// These are copies of node databases and repositories, and the copy a restore checks
-    /// before it moves anything into place. By default they go next to the archive being
-    /// written, or next to the Radicle home for `restore`, `move` and `verify --deep`, which
-    /// unpack the private key. With `--stdout` there is no archive file, so they go to the
-    /// system temporary directory. Set this when
-    /// that disk is small or read-only, or when private repository data must not appear there.
+    /// before it moves anything into place. By default they go beside the Radicle home. Set this
+    /// when that disk is small or read-only, or when private repository data must not appear
+    /// there.
     #[arg(
         long,
         global = true,
@@ -222,7 +220,7 @@ pub enum Command {
     /// works.
     Restore(Restore),
 
-    /// Check that an archive is complete and can be read.
+    /// Check that an archive is intact and can be read.
     Verify(Verify),
 
     /// List the archives of your identity, newest first.
@@ -295,7 +293,8 @@ pub struct Create {
     #[arg(long, value_name = "KEY", action = ArgAction::Append)]
     pub recipient: Vec<String>,
 
-    /// Stop your node while the archive is created, then start it again.
+    /// Stop your node while the archive is created, then start it again. When your key has a
+    /// passphrase and there is no terminal to ask for it, set RAD_PASSPHRASE.
     #[arg(long)]
     pub stop_node: bool,
 
@@ -351,7 +350,7 @@ pub struct Schedule {
     #[arg(long, value_name = "WHEN", default_value = "daily")]
     pub every: String,
 
-    /// Where the scheduled run should write its archives.
+    /// The folder where the scheduled run writes its archives. Created if missing.
     #[arg(long, short = 'o', value_name = "PATH", env = "RAD_BACKUP_DIR")]
     pub output: Option<PathBuf>,
 

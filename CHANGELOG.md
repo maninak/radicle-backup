@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Upgrading
+
+- With the backup disk mounted, run `rad backup schedule` again with your options, so that a run while that disk is not mounted fails.
+- A backup's working files are now beside the Radicle home. If that disk has little room or cannot be written to, set `RAD_BACKUP_TEMP_DIR` before you upgrade a timer.
+
 ### Changed
 
 - `restore` now gets your work from the network before it writes to your home, and installs the network's copy of a repository when that one is newer ([details](./README.md#diverged-history-and-what-this-does-about-it)). It used to install the archive's copy and warn afterwards, and starting the node on that copy could split your history for good.
@@ -20,6 +25,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore --json` now has `newerCopyRestored`, `signedOnNodeStart`, `downloadsWithoutOwnWork`, `kept` and, for each repository, `noAnswerFrom` and `notAsked`.
 - `verify --deep` now restores every archived repository into a temporary folder. It used to pass an archive with a repository that git refuses to restore.
 - `restore.sh` and the steps in `RESTORE.md` now refuse a home that has repositories, a node database or a config. They used to look only for a key, and took newer work back to the day of the archive.
+- `diff` now also exits `3` when the last archive is gone, has another size than when it was written, or lacks a repository it should have or a private one. It used to exit `0`, so `rad-backup diff || rad-backup` took no new backup.
+- `schedule` now refuses a file name for `--output`, a passphrase file it cannot read and a recipient that is not a valid key, and it creates a missing folder. It used to install a timer whose every run failed, or replaced the archive before it.
+- `schedule` now asks before it switches the timer to another home.
+- `backup --stop-node` now exits `3` when the node did not start again, and prints the command that starts it. It used to exit `0`.
+- `backup --stop-node` now refuses, with exit code `4`, when your key has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at. It used to stop the node, which then stayed down unless a service started it.
+- `verify` now says that an archive is intact, and names the repositories that are missing from it, in `repositoriesMissing` with `--json`. It used to say that such an archive is complete.
 
 ### Removed
 
@@ -31,17 +42,24 @@ All notable changes to this project are documented here. The format follows [Kee
 - `restore.sh` now restores the other repositories when git refuses one, names that one and exits `3`. It used to stop there.
 - `RESTORE.md` and `restore.sh` now show how to check for newer work with a clone. They used to give a `rad sync` command that never fetches your own work.
 - A command that is killed now deletes its working folder, and a killed `restore` stops the node it started. They used to leave a copy of your key or of private repositories on disk.
-- The working files of `restore`, `move` and `verify --deep` now stay on the disk that holds your key when `~/.radicle` is a link or a mount point. They could be written to another disk.
 - A backup now skips a folder in `storage` that is not a repository, such as `z<rid>-old`, and names it. It used to stop.
+- The working files of `restore`, `move` and `verify --deep` now stay on the disk that holds your key when `~/.radicle` is a link or a mount point. They could be written to another disk.
+- A killed `backup` no longer leaves unencrypted private repositories in the folder of its archives, where a sync tool could upload them. Working files are now beside the Radicle home.
+- A scheduled run now fails when the backup disk is not mounted. It used to write into a plain folder on this disk.
+- An incomplete backup to a fixed file name no longer replaces the archive there. It is written beside it as `incomplete-<name>`, which the next incomplete one replaces.
+- `prune` and `--keep` now keep an archive dated in the future and do not count it. They used to count it as the newest and could delete the archive just taken.
+- `doctor` now fails when the newest archive has another size than when it was written, and warns when the last scheduled run failed or a private repository has work that is in no archive. It used to pass all three.
 - `backup` and `doctor` now count a private repository as held elsewhere only when another node was seen holding it. They used to count a peer you allowed that never fetched it.
 - `restore` no longer warns that another node has work missing from your copy when that node only has what the restore itself just signed.
 - `restore` now rebuilds the lists of issues and patches with the passphrase you typed, and says to run `rad auth` when it has none. It used to print a retry command that failed the same way.
 - `restore` now stops when the home filled up while it ran, for example from a second restore. It used to write over it.
 - `restore` now compares with the network when your key has no passphrase and `RAD_PASSPHRASE` is set. The node it starts for that used to die, so nothing was compared.
+- `backup --stop-node` now starts the node again when your key has no passphrase and `RAD_PASSPHRASE` is set. The node used to stay down unless a service started it.
 - `restore` without git now says to run it again with `--force`. The command it used to give was refused.
 - An empty `RAD_PASSPHRASE` now counts as not set, as it does for `rad`. `paper --words` and `restore --words` used to refuse it.
 - `restore` now names every repository it could not compare. It used to name five and count the rest.
 - `restore` now exits `3` when the policies in the restored home cannot be read. It used to print a warning and exit `0`.
+- `--quiet` now keeps the names under a warning of `diff`, and the line that says what to do under one of `backup` or `schedule`.
 - Control characters in a name or an error from an archive or another node are now printed as text such as `\u{1b}`. They used to reach the terminal, which obeys them.
 - `restore` now brings back policies from an archive that has them only in `policies.json`, such as one from Grove. It used to leave them out without a word.
 - `restore --replay-policies` into a new home no longer reports policies as refused when they were restored.

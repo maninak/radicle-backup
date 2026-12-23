@@ -89,7 +89,7 @@ fn say_set_change(
         let count = term::count(ids.len(), singular, plural);
         term.warn(&format!("{count} {how} {verb}"));
         for id in ids {
-            term.hint(&name(id));
+            term.detail(&name(id));
         }
     }
 }
@@ -150,14 +150,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
         .records
         .iter()
         .filter(|repo| record.described.contains(&repo.rid))
-        .filter(|repo| {
-            let current = repo.sigrefs.get(&node_id);
-            match (current, record.sigrefs.get(&repo.rid)) {
-                (Some(current), Some(archived)) => current != archived,
-                (Some(_), None) => true,
-                _ => false,
-            }
-        })
+        .filter(|repo| record.predates_work_in(repo, &node_id))
         .collect();
     // The JSON report lists moved repositories by rid, and the terminal lines by name
     let moved_rids: Vec<&String> = moved.iter().map(|repo| &repo.rid).collect();
@@ -180,6 +173,16 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
     let drifted =
         !added.is_empty() || !removed.is_empty() || !moved_names.is_empty() || policy_drift;
 
+    // Nothing changed is no comfort when the archive itself falls short. A run that lost a
+    // repository, or one with `--repos none`, leaves private work on this disk alone.
+    let not_archived: Vec<&crate::manifest::RepoRecord> = inventory
+        .private()
+        .filter(|repo| record.described.contains(&repo.rid) && !record.carries(&repo.rid))
+        .collect();
+    let file = record.file();
+    let is_sound =
+        not_archived.is_empty() && !record.is_incomplete && file == state::ArchiveFile::NoFaultSeen;
+
     if ctx.global.json {
         // Every repository list here is by rid, because a consumer cannot look anything up by
         // name
@@ -187,6 +190,8 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
             "since": record.created,
             "archive": record.archive,
             "changed": drifted,
+            "privateRepositoriesNotArchived":
+                not_archived.iter().map(|repo| &repo.rid).collect::<Vec<_>>(),
             "repositoriesAdded": added,
             "repositoriesGone": removed,
             "repositoriesMoved": moved_rids,
@@ -203,6 +208,36 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
         term.headline(&format!("since the {} archive, taken {age}", record.tier));
         term.blank();
 
+        match &file {
+            state::ArchiveFile::Gone => term.warn(&format!(
+                "that archive is not there now: {}",
+                record.archive.as_deref().unwrap_or_default()
+            )),
+            state::ArchiveFile::Unreachable(why) => term.warn(&format!(
+                "that archive could not be looked at: {}: {why}",
+                record.archive.as_deref().unwrap_or_default()
+            )),
+            state::ArchiveFile::Resized { .. } => term.warn(&format!(
+                "that archive is not the size it was written with, so it may be damaged: {}",
+                record.archive.as_deref().unwrap_or_default()
+            )),
+            state::ArchiveFile::NoFaultSeen => {}
+        }
+        if !not_archived.is_empty() {
+            term.warn(&format!(
+                "{} not in that archive",
+                term::count(
+                    not_archived.len(),
+                    "private repository is",
+                    "private repositories are"
+                )
+            ));
+            for repo in &not_archived {
+                term.detail(repo.display_name());
+            }
+        } else if record.is_incomplete {
+            term.warn("that archive lacks a repository it was meant to have");
+        }
         if !drifted {
             match policy_changes {
                 Some(_) => term.ok("nothing has changed"),
@@ -218,7 +253,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
             for rid in &added {
                 // A person cannot recognise a rid, so a new repository prints by name. A gone
                 // repository is not in the inventory, so it has no name and is only counted.
-                term.hint(&inventory.display_name(rid));
+                term.detail(&inventory.display_name(rid));
             }
         }
         if !moved_names.is_empty() {
@@ -227,7 +262,7 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                 term::count(moved_names.len(), "repository", "repositories")
             ));
             for name in &moved_names {
-                term.hint(name);
+                term.detail(name);
             }
         }
         if !removed.is_empty() {
@@ -282,13 +317,13 @@ pub fn run(ctx: &Ctx) -> Result<std::process::ExitCode> {
                 }
             }
         }
-        if drifted {
+        if drifted || !is_sound {
             term.blank();
-            term.hint("take a fresh archive: rad backup");
+            term.detail("take a fresh archive: rad backup");
         }
     }
 
-    Ok(if drifted {
+    Ok(if drifted || !is_sound {
         std::process::ExitCode::from(EXIT_CHECKS_FAILED)
     } else {
         std::process::ExitCode::SUCCESS

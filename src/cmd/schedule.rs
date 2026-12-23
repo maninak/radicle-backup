@@ -51,7 +51,9 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
                 .detail("if you added a rad-backup line with `crontab -e`, remove it there");
             return Ok(());
         }
-        return refuse_without_systemd(ctx, args);
+        let args = settled(args)?;
+        passphrase_file(ctx, &args)?;
+        return refuse_without_systemd(ctx, &args);
     }
 
     if args.status {
@@ -77,7 +79,8 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
     // night. A `RAD_BACKUP_PASSPHRASE` exported in this shell never reaches the timer, which
     // systemd starts from its own environment. Recipient and plaintext archives need none.
     let needs_no_passphrase = !args.recipient.is_empty() || args.plaintext;
-    let passphrase_file = ctx.global.passphrase_file.clone();
+    let args = &settled(args)?;
+    let passphrase_file = passphrase_file(ctx, args)?;
     let passphrase_env = crate::crypt::ARCHIVE_PASSPHRASE_ENV;
     if !needs_no_passphrase
         && passphrase_file.is_none()
@@ -97,6 +100,10 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
     let dir = unit_dir_from_env()?;
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     let environment = environment_file_from_env()?;
+    confirm_a_change_of_home(ctx, &environment)?;
+    if let Some(output) = &args.output {
+        std::fs::create_dir_all(output).map_err(|e| Error::io(output, e))?;
+    }
     write_environment(ctx, &environment, args, passphrase_file.as_deref(), &rad)?;
     let encryption = encryption_arguments(&args.recipient, args.plaintext);
     write_unit(
@@ -126,7 +133,96 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
     }
     ctx.term
         .ok(&format!("a backup will be taken {}", describe(&args.every)));
+    if !args.plaintext {
+        ctx.term.detail(match args.recipient.is_empty() {
+            true => {
+                "keep the passphrase somewhere other than this disk too. Without it, no archive \
+                 opens"
+            }
+            false => {
+                "keep the private half of the key you gave somewhere other than this disk too. \
+                 Without it, no archive opens"
+            }
+        });
+    }
     status(ctx, &systemctl)
+}
+
+/// The arguments as the timer needs them, with the folder absolute and fit to hold more than one
+/// archive.
+///
+/// The timer runs in another directory, and nobody sees a mistake here until a restore.
+fn settled(args: &Schedule) -> Result<Schedule> {
+    let mut args = args.clone();
+    crate::crypt::check_recipients(&args.recipient)?;
+    if let Some(output) = &args.output {
+        if crate::cmd::backup::names_an_archive(output) {
+            return Err(Error::refused(
+                format!(
+                    "{} is one file, so each backup would replace the one before it",
+                    output.display()
+                ),
+                "pass a folder to --output",
+            ));
+        }
+        args.output = Some(std::path::absolute(output).map_err(|e| Error::io(output, e))?);
+    }
+    Ok(args)
+}
+
+/// The passphrase file as an absolute path, once it was read. None is needed for an archive
+/// that no passphrase encrypts.
+fn passphrase_file(ctx: &Ctx, args: &Schedule) -> Result<Option<PathBuf>> {
+    let Some(file) = &ctx.global.passphrase_file else {
+        return Ok(None);
+    };
+    if args.recipient.is_empty() && !args.plaintext {
+        crate::crypt::read_passphrase(
+            crate::crypt::Protects::Archive,
+            Some(file),
+            "",
+            crate::crypt::Purpose::Sealing,
+            false,
+        )?;
+    }
+    std::path::absolute(file)
+        .map(Some)
+        .map_err(|e| Error::io(file, e))
+}
+
+/// Asks before the one timer stops backing up another home that still has its key.
+fn confirm_a_change_of_home(ctx: &Ctx, environment: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(environment) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::io(environment, e)),
+    };
+    let home = ctx.home.path();
+    let Some(other) = value_in(&text, "RAD_HOME")
+        .map(Path::new)
+        .filter(|other| !same_path(other, home))
+        .filter(|other| {
+            crate::home::Home::at(other.to_path_buf())
+                .secret_key()
+                .exists()
+        })
+    else {
+        return Ok(());
+    };
+    ctx.term.warn(&format!(
+        "the timer backs up {} now, and there is one timer",
+        other.display()
+    ));
+    match ctx.term.confirm(&format!(
+        "Back up {} and no longer that one?",
+        home.display()
+    ))? {
+        true => Ok(()),
+        false => Err(Error::refused(
+            "nothing was changed",
+            "add --yes to change it, or back up the second home with cron",
+        )),
+    }
 }
 
 /// Whether systemd's own environment already sets `name`.
@@ -196,15 +292,7 @@ fn status(ctx: &Ctx, systemctl: &Tool) -> Result<()> {
         .answer(&["--user", "show", TIMER, "-p", "NextElapseUSecRealtime"])?
         .and_then(|shown| shown.trim().split_once('=').map(|(_, at)| at.to_string()))
         .filter(|when| !when.is_empty());
-    let last_failure = systemctl
-        .answer(&["--user", "show", SERVICE, "-p", "Result"])?
-        .and_then(|shown| {
-            shown
-                .trim()
-                .split_once('=')
-                .map(|(_, what)| what.to_string())
-        })
-        .filter(|what| !what.is_empty() && what != "success");
+    let last_failure = last_failure(systemctl)?;
 
     let is_on = timer_is_on(&timer_state);
     if ctx.global.json {
@@ -245,6 +333,26 @@ fn status(ctx: &Ctx, systemctl: &Tool) -> Result<()> {
     Ok(())
 }
 
+/// How the last scheduled run ended, when that was not well.
+fn last_failure(systemctl: &Tool) -> Result<Option<String>> {
+    Ok(systemctl
+        .answer(&["--user", "show", SERVICE, "-p", "Result"])?
+        .and_then(|shown| {
+            shown
+                .trim()
+                .split_once('=')
+                .map(|(_, what)| what.to_string())
+        })
+        .filter(|what| !what.is_empty() && what != "success"))
+}
+
+/// How the last scheduled run of `home` ended, when the timer is on and that was not well.
+pub fn last_failure_from_env(home: &Path) -> Option<String> {
+    backs_up_from_env(home)
+        .then(|| last_failure(&Tool::on_path("systemctl")).ok().flatten())
+        .flatten()
+}
+
 /// Prints a crontab line that does the timer's job, then refuses.
 fn refuse_without_systemd(ctx: &Ctx, args: &Schedule) -> Result<()> {
     let output = args
@@ -279,11 +387,11 @@ fn refuse_without_systemd(ctx: &Ctx, args: &Schedule) -> Result<()> {
             ctx.term.warn(headline);
         }
         for line in lines {
-            ctx.term.hint(line);
+            ctx.term.detail(line);
         }
     }
     if encryption.is_empty() {
-        ctx.term.hint(
+        ctx.term.detail(
             "the run needs RAD_BACKUP_PASSPHRASE_FILE set in that crontab, or it will stop \
              to ask for a passphrase nobody is there to type",
         );
@@ -383,9 +491,34 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Whether the environment file `text` points the timer at `home`.
 fn names_home(text: &str, home: &Path) -> bool {
+    value_in(text, "RAD_HOME").is_some_and(|value| same_path(Path::new(value), home))
+}
+
+/// The value systemd reads for `name`, which is the last one when several are set.
+fn value_in<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     text.lines()
-        .filter_map(|line| line.strip_prefix("RAD_HOME="))
-        .any(|value| same_path(Path::new(value), home))
+        .filter_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        .next_back()
+}
+
+/// Names the mount point of the backup disk, beside `RAD_BACKUP_DIR`
+const MOUNT_ENV: &str = "RAD_BACKUP_MOUNT";
+
+/// The mount point `schedule` saw under `output`, when `output` is the folder it was given.
+pub fn mount_from_env(output: &Path) -> Option<PathBuf> {
+    let scheduled = std::env::var_os("RAD_BACKUP_DIR")?;
+    std::env::var_os(MOUNT_ENV)
+        .filter(|mount| !mount.is_empty() && scheduled == output.as_os_str())
+        .map(PathBuf::from)
+}
+
+/// The mount point that `folder` is on, or `None` on the root filesystem.
+fn mount_under(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
+    folder
+        .ancestors()
+        .find(|at| crate::perms::is_a_mount(at))
+        .map(Path::to_path_buf)
 }
 
 fn environment_file_from_env() -> Result<PathBuf> {
@@ -422,6 +555,9 @@ fn environment_text(
     }
     if let Some(output) = output {
         lines.push(setting("RAD_BACKUP_DIR", output)?);
+        if let Some(mount) = mount_under(output) {
+            lines.push(setting(MOUNT_ENV, &mount)?);
+        }
     }
     if let Some(keep) = keep {
         lines.push(format!("RAD_BACKUP_KEEP={keep}"));

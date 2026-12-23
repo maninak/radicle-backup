@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::archives::Completeness;
 use crate::cli::Verify;
 use crate::cmd::Ctx;
 use crate::container::Reader;
@@ -9,7 +10,7 @@ use crate::db;
 use crate::error::{EXIT_CHECKS_FAILED, Error, Result};
 use crate::git::Git;
 use crate::key::{Identity, SecretKey};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, RepoRecord};
 use crate::term;
 
 /// A check's stable id, printed as `checkId` for scripts to match on.
@@ -61,6 +62,7 @@ impl Report {
 
 pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
     let report = check(ctx, args, None)?;
+    let missing: Vec<&RepoRecord> = report.manifest.missing_repos().collect();
 
     if ctx.global.json {
         ctx.term.print_json(&serde_json::json!({
@@ -74,6 +76,7 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
                 }))
                 .collect::<Vec<_>>(),
             "problems": report.problems,
+            "repositoriesMissing": missing.iter().map(|repo| &repo.rid).collect::<Vec<_>>(),
             "identity": report.manifest.identity.did,
             "created": report.manifest.created,
         }))?;
@@ -89,10 +92,23 @@ pub fn run(ctx: &Ctx, args: &Verify) -> Result<std::process::ExitCode> {
         for problem in &report.problems {
             term.fail(problem);
         }
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|repo| repo.display_name()).collect();
+            term.warn(&format!(
+                "{} missing from this archive: {}",
+                term::count(names.len(), "repository is", "repositories are"),
+                term::shortlist(&names)
+            ));
+        } else if matches!(
+            crate::archives::noted_completeness(&report.archive),
+            Ok(Completeness::Incomplete(_))
+        ) {
+            term.warn("the note beside this archive says it may lack repositories");
+        }
         term.blank();
         if report.passed() {
             term.ok(&format!(
-                "{} is complete: {} files, {}",
+                "{} is intact: {} files, {}",
                 report.archive.display(),
                 report.manifest.entries.len(),
                 term::human_bytes(report.manifest.total_bytes())
@@ -307,7 +323,7 @@ fn check_unpacked_home(
         .filter(|repo| repo.bundle.is_some())
         .count();
     if !git.is_available() {
-        // Without git no bundle is opened, so the run reports a problem. A "complete" over
+        // Without git no bundle is opened, so the run reports a problem. An "intact" over
         // unopened bundles would read like a fully verified archive. No `repositories` check
         // is pushed, because a failed one reads as a broken archive.
         if carried > 0 {

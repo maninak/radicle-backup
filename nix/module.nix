@@ -183,8 +183,8 @@ in
           RAD_BACKUP_DIR = cfg.directory;
           RAD_BACKUP_TIER = cfg.tier;
           # The run's working files hold every repository unencrypted, and a run that is killed
-          # leaves them behind. The default puts them in `directory`, where they would stay. Here
-          # they are in this unit's private /var/tmp, which goes when the unit stops.
+          # can leave them behind. The default puts them beside the Radicle home, which this unit
+          # cannot write to. Here they are in its private /var/tmp, which goes when it stops.
           RAD_BACKUP_TEMP_DIR = "/var/tmp";
           # Where rad-backup keeps its record of the last archive
           XDG_STATE_HOME = "/var/lib/rad-backup";

@@ -121,6 +121,23 @@ impl Check {
         self
     }
 
+    /// Adds that the last scheduled run failed, because an archive that is not yet old hides a
+    /// timer that no longer writes any.
+    fn after_a_scheduled_run(mut self, failure: Option<String>) -> Self {
+        if let Some(failure) = failure {
+            self.detail = format!(
+                "{}, but the last scheduled run failed ({failure})",
+                self.detail
+            );
+            if self.verdict == Verdict::Pass {
+                self.verdict = Verdict::Warn;
+            }
+            self.remedy
+                .get_or_insert_with(|| "journalctl --user -u rad-backup.service".to_string());
+        }
+        self
+    }
+
     /// Marks a check incomplete when some repositories' identity documents could not be read.
     ///
     /// A pass turns `Unknown`, because a record missing its document looks like a public
@@ -313,12 +330,13 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
     let newest = crate::archives::newest(&directory, &node_id)?;
 
     let mut checks = vec![check_key_protection(&secret, &home.secret_key())];
-    checks.push(check_backup_freshness(
-        &stored,
-        newest.as_ref(),
-        &directory,
-        now,
-    ));
+    checks.push(
+        match resized(record, newest.as_ref()) {
+            Some(damaged) => damaged,
+            None => check_backup_freshness(&stored, newest.as_ref(), &directory, now),
+        }
+        .after_a_scheduled_run(crate::cmd::schedule::last_failure_from_env(home.path())),
+    );
     checks.push(check_archive_encryption(
         &ctx.identities(),
         newest.as_ref(),
@@ -328,6 +346,7 @@ fn examine(ctx: &Ctx, args: &Doctor) -> Result<Vec<Check>> {
     checks.push(
         check_private_coverage(
             &inventory,
+            &node_id,
             record,
             newest.as_ref(),
             routing_unreadable.is_some(),
@@ -469,6 +488,28 @@ fn newer_elsewhere(
             term::days_ago(recorded)
         ))
     })
+}
+
+/// The finding that the newest archive is not the size it was written with, if so.
+fn resized(
+    record: Option<&state::Record>,
+    newest: Option<&crate::archives::Archive>,
+) -> Option<Check> {
+    let record = record.filter(|record| record_is_about(record, newest))?;
+    let state::ArchiveFile::Resized { now, written } = record.file() else {
+        return None;
+    };
+    let path = record.archive.as_deref().unwrap_or_default();
+    Some(
+        Check::new(
+            CheckId::Backup,
+            Verdict::Fail,
+            format!(
+                "{path} was written with {written} bytes and has {now} now, so it may be damaged"
+            ),
+        )
+        .with_remedy("take another: rad backup"),
+    )
 }
 
 /// How recently an archive of this identity was taken, read from the directory and the state
@@ -824,6 +865,7 @@ fn record_is_about(record: &state::Record, newest: Option<&crate::archives::Arch
 
 fn check_private_coverage(
     inventory: &Inventory,
+    node_id: &str,
     record: Option<&state::Record>,
     newest: Option<&crate::archives::Archive>,
     routing_is_unreadable: bool,
@@ -841,6 +883,22 @@ fn check_private_coverage(
         .iter()
         .filter(|repo| !record.is_some_and(|record| record.carries(&repo.rid)))
         .collect();
+    let changed = private
+        .iter()
+        .filter(|repo| record.is_some_and(|record| record.predates_work_in(repo, node_id)))
+        .count();
+    if missing.is_empty() && changed > 0 {
+        return Check::new(
+            ID,
+            Verdict::Warn,
+            format!(
+                "{changed} of {} {} new work of yours since the last archive",
+                private.len(),
+                if changed == 1 { "has" } else { "have" }
+            ),
+        )
+        .with_remedy("rad backup --repos private");
+    }
     if missing.is_empty() {
         return match vouched {
             true => Check::new(
@@ -908,8 +966,8 @@ fn check_private_coverage(
     let (count, verb) = (missing.len(), term::is_or_are(missing.len()));
     let detail = if alone == 0 {
         format!(
-            "{count} of {} {verb} in no archive. Another delegate, an allowed peer or a node \
-             announcing it holds each of them",
+            "{count} of {} {verb} in no archive. Your node has seen each on at least one other \
+             node, which may not have the newest work",
             private.len(),
         )
     } else if alone == missing.len() {
@@ -2048,6 +2106,7 @@ mod tests {
         let mut record = record();
         record.archive = Some("/backups/one.tar.zst.age".to_string());
         record.carried = ["rad:zAAA".to_string()].into_iter().collect();
+        record.sigrefs = BTreeMap::from([("rad:zAAA".to_string(), "aaa".to_string())]);
 
         let found = crate::archives::Archive {
             path: std::path::PathBuf::from("/backups/one.tar.zst.age"),
@@ -2055,8 +2114,15 @@ mod tests {
             taken: "2026-08-13T12:00:00Z".parse().expect("a valid instant"),
             encrypted: Some(true),
         };
-        let check = check_private_coverage(&inventory, Some(&record), Some(&found), false);
+        let check = check_private_coverage(&inventory, ME, Some(&record), Some(&found), false);
         assert_eq!(check.verdict, Verdict::Pass, "{}", check.detail);
+
+        // Work signed since is in no archive
+        let moved = vec![public_repo_signed_at("rad:zAAA", "bbb")];
+        let mut moved = holding(moved);
+        moved.records[0].visibility = Some("private".to_string());
+        let check = check_private_coverage(&moved, ME, Some(&record), Some(&found), false);
+        assert_eq!(check.verdict, Verdict::Warn, "{}", check.detail);
 
         // The same record beside a different archive, and beside none at all
         let other = crate::archives::Archive {
@@ -2064,7 +2130,7 @@ mod tests {
             ..found
         };
         for newest in [Some(&other), None] {
-            let check = check_private_coverage(&inventory, Some(&record), newest, false);
+            let check = check_private_coverage(&inventory, ME, Some(&record), newest, false);
             assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
             assert!(
                 check.detail.contains("/backups/one.tar.zst.age"),
@@ -2084,7 +2150,7 @@ mod tests {
         let inventory = holding(vec![private]);
 
         // Not in any archive, and nothing to say who else has it
-        let check = check_private_coverage(&inventory, None, None, true);
+        let check = check_private_coverage(&inventory, ME, None, None, true);
         assert_eq!(check.verdict, Verdict::Unknown, "{}", check.detail);
         assert!(
             check.detail.contains("could not be told"),
@@ -2093,7 +2159,7 @@ mod tests {
         );
 
         // The same inventory with the table read and genuinely empty is still a finding
-        let check = check_private_coverage(&inventory, None, None, false);
+        let check = check_private_coverage(&inventory, ME, None, None, false);
         assert_eq!(check.verdict, Verdict::Fail, "{}", check.detail);
     }
 
@@ -2106,6 +2172,8 @@ mod tests {
             repo_selection: "private".to_string(),
             entries: 5,
             bytes: 1024,
+            file_size: None,
+            is_incomplete: false,
             is_encrypted: true,
             carried: Default::default(),
             described: Default::default(),

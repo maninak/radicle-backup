@@ -131,6 +131,20 @@ impl Manifest {
     pub fn entry(&self, path: &str) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.path == path)
     }
+
+    /// The repositories the selection covers and the archive does not hold. Under `private` one
+    /// whose identity was not read counts, because it may be private.
+    pub fn missing_repos(&self) -> impl Iterator<Item = &RepoRecord> {
+        self.repos.iter().filter(|repo| {
+            repo.bundle.is_none()
+                && match self.repo_selection {
+                    RepoSelection::None | RepoSelection::Unknown => false,
+                    RepoSelection::Private => !repo.is_public(),
+                    RepoSelection::Seeded => repo.policy.as_deref() == Some("allow"),
+                    RepoSelection::Mine | RepoSelection::All => true,
+                }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

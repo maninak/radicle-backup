@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::archives::{archive_name, file_stamp};
+use crate::archives::{Completeness, archive_name, file_stamp, noted_completeness, sidecar_path};
 use crate::cli::Create;
 use crate::crypt::Encryption;
 use crate::error::{Error, Result};
@@ -20,6 +20,9 @@ pub(super) enum Destination {
     File {
         final_path: PathBuf,
         partial_path: PathBuf,
+        /// Where an incomplete archive goes when the one at `final_path` may lack nothing. One
+        /// name for all of them, so a repository that stays damaged fills no disk
+        aside: PathBuf,
         committed: std::cell::Cell<bool>,
     },
 }
@@ -44,13 +47,6 @@ impl Drop for Destination {
 }
 
 impl Destination {
-    pub(super) fn directory(&self) -> Option<PathBuf> {
-        match self {
-            Self::Stdout => None,
-            Self::File { final_path, .. } => final_path.parent().map(Path::to_path_buf),
-        }
-    }
-
     pub(super) fn open(&self) -> Result<Box<dyn Write>> {
         match self {
             Self::Stdout => Ok(Box::new(std::io::stdout())),
@@ -58,14 +54,31 @@ impl Destination {
         }
     }
 
-    pub(super) fn commit(&self, term: &Term) -> Result<Option<PathBuf>> {
+    pub(super) fn commit(&self, term: &Term, is_incomplete: bool) -> Result<Option<PathBuf>> {
         match self {
             Self::Stdout => Ok(None),
             Self::File {
                 final_path,
                 partial_path,
+                aside,
                 committed,
             } => {
+                // The file already there may be the only one with every repository
+                let may_be_whole = final_path.symlink_metadata().is_ok()
+                    && !matches!(
+                        noted_completeness(final_path),
+                        Ok(Completeness::Incomplete(_))
+                    );
+                let final_path = match is_incomplete && may_be_whole {
+                    true => {
+                        term.warn(&format!(
+                            "{} was not replaced, because this archive lacks repositories",
+                            final_path.display()
+                        ));
+                        aside
+                    }
+                    false => final_path,
+                };
                 // `Write::flush` on a `File` is a no-op, so without `sync_all` the rename
                 // can reach the disk before the bytes and a crash leaves an empty finished file. The
                 // handle is writable, because Windows refuses to flush a read-only one.
@@ -74,6 +87,10 @@ impl Destination {
                     .open(partial_path)
                     .and_then(|file| file.sync_all())
                     .map_err(|e| Error::io(partial_path, e))?;
+                // The note there describes the archive being replaced. A run killed before it writes
+                // its own would leave a good archive marked incomplete, which the next incomplete
+                // one replaces. A note that stays is reported once the archive is written.
+                let _ = std::fs::remove_file(sidecar_path(final_path));
                 std::fs::rename(partial_path, final_path).map_err(|e| Error::io(final_path, e))?;
                 // A bare file name has an empty parent, which opens nothing, so it is the
                 // current directory that holds the entry
@@ -139,6 +156,8 @@ pub(super) fn prepare(
         encryption.is_encrypted(),
     );
     let requested = args.output.clone().unwrap_or_else(|| PathBuf::from("."));
+    let mount = crate::cmd::schedule::mount_from_env(&requested);
+    refuse_an_unmounted_disk(mount.as_deref())?;
 
     let final_path = if names_an_archive(&requested) {
         if let Some(parent) = requested.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -147,14 +166,30 @@ pub(super) fn prepare(
         requested
     } else {
         std::fs::create_dir_all(&requested).map_err(|e| Error::io(&requested, e))?;
-        requested.join(name)
+        requested.join(&name)
     };
     let partial_path = final_path.with_extension("partial");
+    let mut aside = std::ffi::OsString::from("incomplete-");
+    aside.push(final_path.file_name().unwrap_or(name.as_ref()));
     Ok(Destination::File {
+        aside: final_path.with_file_name(aside),
         final_path,
         partial_path,
         committed: std::cell::Cell::new(false),
     })
+}
+
+/// Refuses when no disk is mounted at `mount`, because the archive would go to a plain folder on
+/// the disk it is meant to outlive.
+fn refuse_an_unmounted_disk(mount: Option<&Path>) -> Result<()> {
+    match mount {
+        Some(mount) if !crate::perms::is_a_mount(mount) => Err(Error::refused(
+            format!("the backup disk is not mounted at {}", mount.display()),
+            "mount it and run this again. If archives should go somewhere else, run `rad backup \
+             schedule` with a new --output",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `path` names the archive itself, judged by its extension unless it is an existing
@@ -162,7 +197,7 @@ pub(super) fn prepare(
 ///
 /// A bare name counts as a directory, because one archive written where the user expects a
 /// folder gets silently replaced by the next run.
-fn names_an_archive(path: &Path) -> bool {
+pub(crate) fn names_an_archive(path: &Path) -> bool {
     const ARCHIVE_SUFFIXES: [&str; 3] = [".age", ".zst", ".tar"];
 
     if path.is_dir() {
@@ -212,6 +247,27 @@ mod tests {
         }
     }
 
+    /// A run killed after the rename writes no note, and the old one would let the next incomplete
+    /// archive replace the good one.
+    #[test]
+    fn a_new_archive_is_never_left_beside_the_note_of_the_one_it_replaced() {
+        let scratch = crate::key::tests::TestScratch::create("stale-note");
+        let final_path = scratch.path_of("mine.tar.zst");
+        let partial_path = scratch.path_of("mine.tar.partial");
+        for path in [&final_path, &partial_path, &sidecar_path(&final_path)] {
+            std::fs::write(path, b"").expect("the scratch directory is writable");
+        }
+        let destination = Destination::File {
+            aside: scratch.path_of("incomplete-mine.tar.zst"),
+            final_path: final_path.clone(),
+            partial_path,
+            committed: std::cell::Cell::new(false),
+        };
+        let term = Term::new(true, crate::term::Verbosity::Quiet, true);
+        destination.commit(&term, false).expect("it commits");
+        assert!(final_path.is_file() && !sidecar_path(&final_path).exists());
+    }
+
     #[test]
     fn a_path_is_a_directory_unless_it_is_named_like_an_archive() {
         assert!(names_an_archive(Path::new("/backups/mine.tar.zst")));
@@ -247,7 +303,6 @@ mod tests {
         let allowed = prepare(&args, &identity, None, &now, &Encryption::Plaintext, false)
             .expect("a pipe is a destination");
         assert!(matches!(allowed, Destination::Stdout));
-        assert!(allowed.directory().is_none());
     }
 
     fn blank_create() -> Create {

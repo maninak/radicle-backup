@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 use crate::cli::Create;
 use crate::cmd::Ctx;
 use crate::error::{Error, Result};
+use crate::home::NodeState;
+use crate::key::SecretKey;
 use crate::rad::Rad;
+use crate::term;
 
 // How long to wait, and how often to poll, for a stopping node to release its control socket
 const NODE_STOP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -26,10 +29,13 @@ pub(super) struct NodeGuard<'a> {
     /// the node may have been running.
     pub(super) why_running_is_unknown: Option<String>,
     pub(super) was_stopped_by_backup: bool,
+    /// Whether the node this run stopped did not come back.
+    pub(super) is_left_down: bool,
 }
 
 impl NodeGuard<'_> {
-    /// Starts the node now, for paths that report the restart in order.
+    /// Starts the node now, for paths that report the restart in order and turn a node that
+    /// stayed down into an exit code.
     ///
     /// Idempotent, because it clears the flag and `Drop` then does nothing.
     pub(super) fn restart(&mut self) {
@@ -39,6 +45,7 @@ impl NodeGuard<'_> {
         self.was_stopped_by_backup = false;
         // The step prints only once `rad` is found, so no warning contradicts it a line later
         let Some(rad) = self.rad else {
+            self.is_left_down = true;
             self.ctx.term.warn(&format!(
                 "{}, so the node this run stopped is still stopped",
                 crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
@@ -46,11 +53,23 @@ impl NodeGuard<'_> {
             return;
         };
         self.ctx.term.step("starting the node again");
-        if !matches!(rad.start_node(), Ok(true)) {
+        let has_started = matches!(rad.start_node(), Ok(true));
+        // The socket decides, because `rad` gives up on a slow node after six seconds and can
+        // report one that is gone a moment later
+        self.is_left_down = match self.ctx.home.probe_node_state() {
+            NodeState::Running => false,
+            NodeState::Stopped => true,
+            NodeState::Unknown { .. } => !has_started,
+        };
+        if self.is_left_down {
             self.ctx
                 .term
-                .warn("`rad node start` failed, so the node this run stopped is still stopped");
-            self.ctx.term.detail("start it with `rad node start`");
+                .warn("the node this run stopped did not start again");
+            let home = self.ctx.home.path().display().to_string();
+            self.ctx.term.detail(&format!(
+                "start it with `RAD_HOME={} rad node start`",
+                term::shell_quoted(&home)
+            ));
         }
     }
 }
@@ -82,6 +101,7 @@ pub(super) fn quiesce<'a>(
     ctx: &'a Ctx,
     args: &Create,
     rad: Option<&'a Rad>,
+    secret: &SecretKey,
 ) -> Result<NodeGuard<'a>> {
     // A doubt is printed and then treated as running, so `--stop-node` still tries and the
     // manifest records the doubt. Read as stopped, a restore would skip its double-signing
@@ -100,6 +120,7 @@ pub(super) fn quiesce<'a>(
             was_running: false,
             why_running_is_unknown,
             was_stopped_by_backup: false,
+            is_left_down: false,
         });
     }
     if !args.stop_node {
@@ -114,6 +135,7 @@ pub(super) fn quiesce<'a>(
             was_running: true,
             why_running_is_unknown,
             was_stopped_by_backup: false,
+            is_left_down: false,
         });
     }
 
@@ -126,6 +148,30 @@ pub(super) fn quiesce<'a>(
             "install rad, or stop the node yourself and run again",
         )
     })?;
+    if secret.protection().is_encrypted() {
+        match crate::crypt::key_passphrase_from_env() {
+            Some(given) => match secret.seed(Some(&given)) {
+                Err(Error::WrongPassphrase) => {
+                    return Err(Error::refused(
+                        "RAD_PASSPHRASE does not open your Radicle key. The node was not stopped, \
+                         and no archive was written",
+                        "set the right passphrase and run again, or run without --stop-node",
+                    ));
+                }
+                opened => drop(opened?),
+            },
+            None if !ctx.term.can_show_a_question() => {
+                return Err(Error::refused(
+                    "your Radicle key is locked with a passphrase, and there is no terminal to ask \
+                     for it when the node starts again. The node was not stopped, and no archive \
+                     was written",
+                    "set RAD_PASSPHRASE and run again, or run without --stop-node. If a service \
+                     runs your node, stop that service around the backup instead",
+                ));
+            }
+            None => {}
+        }
+    }
     ctx.term.step("stopping the node");
     // The exit status matters, because a failed stop would otherwise cost the whole timeout
     // watching a socket that never closes
@@ -139,6 +185,7 @@ pub(super) fn quiesce<'a>(
         was_running: true,
         why_running_is_unknown: why_running_is_unknown.clone(),
         was_stopped_by_backup: true,
+        is_left_down: false,
     };
 
     // A failed stop is checked once, because nothing is in flight. An accepted stop gets the

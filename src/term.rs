@@ -20,6 +20,16 @@ pub struct Term {
     assumes_yes: bool,
 }
 
+#[cfg(unix)]
+fn has_controlling_terminal() -> bool {
+    std::fs::File::open("/dev/tty").is_ok()
+}
+
+#[cfg(not(unix))]
+fn has_controlling_terminal() -> bool {
+    true
+}
+
 impl Term {
     pub fn new(assumes_yes: bool, verbosity: Verbosity, force_no_colour: bool) -> Self {
         // Both stdin and stderr, never `/dev/tty`, which stays open through a redirect and
@@ -36,6 +46,12 @@ impl Term {
             verbosity,
             assumes_yes,
         }
+    }
+
+    /// Whether a question from a program this one starts is seen and can be answered. `rad` asks
+    /// on stderr and reads `/dev/tty`, so its stdin does not matter.
+    pub fn can_show_a_question(&self) -> bool {
+        self.is_stderr_a_terminal && has_controlling_terminal()
     }
 
     /// Prints progress and status to stderr, so `--stdout` archives and `--json` reports pipe

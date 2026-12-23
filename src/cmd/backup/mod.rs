@@ -27,6 +27,7 @@ use crate::term;
 mod destination;
 mod node;
 
+pub(crate) use destination::names_an_archive;
 use destination::{Destination, prepare};
 use node::quiesce;
 
@@ -39,6 +40,8 @@ const SIDECAR: &str = include_str!("../../../assets/sidecar.txt");
 pub struct Outcome {
     pub path: Option<PathBuf>,
     pub is_incomplete: bool,
+    /// Whether the node `--stop-node` stopped is still down, which is exit 3 too.
+    pub is_node_left_down: bool,
     /// What a move's archive would leave for `doctor` and `diff`, unwritten. A move records it
     /// only once it keeps the archive, because a move that stops deletes it.
     pub record: Option<state::Record>,
@@ -135,7 +138,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         (false, Seal::Asked | Seal::AskedAt(_)) => Some(ask_encryption(ctx, args)?),
     };
 
-    let mut node = quiesce(ctx, args, rad.as_ref())?;
+    let mut node = quiesce(ctx, args, rad.as_ref(), &secret)?;
 
     term.step("reading policies and inventory");
     let policies = db::read_policies(&home.policies_db())?;
@@ -163,6 +166,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         return Ok(Outcome {
             path: None,
             is_incomplete: false,
+            is_node_left_down: node.is_left_down,
             record: None,
         });
     }
@@ -181,14 +185,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         std::io::stdout().is_terminal(),
     )?;
 
-    let temp_dir = ctx.global.temp_dir.as_deref();
-    let parent = scratch_parent(temp_dir, purpose, home.path(), destination.directory())?;
-    let scratch = match purpose {
-        Purpose::Move | Purpose::MoveKeepingSource => {
-            crate::cmd::create_for_the_key(&parent, temp_dir.is_some())?
-        }
-        Purpose::Backup => Scratch::create(&parent)?,
-    };
+    let scratch = working_files(ctx.global.temp_dir.as_deref(), purpose, home.path())?;
 
     let mut manifest = Manifest {
         format: manifest::FORMAT_VERSION,
@@ -311,11 +308,10 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
             "give a path that does not exist yet, or move that file aside",
         ));
     }
-    let path = destination.commit(&ctx.term)?;
-
     // A private selection blind to visibility included none of them, and a timer reading only
     // the exit status must hear about it
     let is_incomplete = dropped > 0 || sight == inventory::PrivateSight::Blind;
+    let path = destination.commit(&ctx.term, is_incomplete)?;
     // The note is stricter than the exit status, because a selection judged by refs alone
     // exits 0 and its archive still must not stand in for one judged in full
     let missing = match dropped > 0 || sight != inventory::PrivateSight::Seen {
@@ -346,7 +342,8 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
             "the archive is written, but older ones were not pruned: {e}"
         ));
     }
-    let record = record_of(&manifest, &policies, path.as_deref(), &node_id, &encryption);
+    let mut record = record_of(&manifest, &policies, path.as_deref(), &node_id, &encryption);
+    record.is_incomplete = is_incomplete;
     let record = match purpose {
         Purpose::Backup => {
             remember(ctx, &record);
@@ -367,6 +364,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
     Ok(Outcome {
         path,
         is_incomplete,
+        is_node_left_down: node.is_left_down,
         record,
     })
 }
@@ -557,7 +555,7 @@ fn snapshot_into(writer: &mut Writer, scratch: &Scratch, source: &Path, entry: &
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "database.db".to_string());
     let copy = scratch.path_of(&name);
-    db::snapshot(source, &copy)?;
+    db::snapshot(source, &copy).map_err(|e| scratch.named_if_full(e))?;
     writer.add_file(entry, &copy, MODE_SECRET)?;
     std::fs::remove_file(&copy).map_err(|e| Error::io(&copy, e))?;
     Ok(())
@@ -606,9 +604,12 @@ fn archive_repositories(
         // One broken repository must not cost the user every other one. Its failure is
         // printed, carried into the manifest and reflected in the exit code.
         if let Err(error) = git.bundle(&repo_path, &bundle) {
-            ctx.term
-                .fail(&format!("{}: {error}", inventory.display_name(rid)));
             bundle_failures.push(format!("{rid} could not be bundled: {error}"));
+            ctx.term.fail(&format!(
+                "{}: {}",
+                inventory.display_name(rid),
+                scratch.named_if_full(error)
+            ));
             let _ = std::fs::remove_file(&bundle);
             continue;
         }
@@ -762,8 +763,13 @@ fn prune(ctx: &Ctx, current: &Path, manifest: &Manifest, keep: usize) -> Result<
              is missing repositories"
         ));
     }
-    for (archive, fate) in present.iter().zip(archives::fates(&completeness, keep)) {
+    let fates = archives::fates(&present, &completeness, keep, jiff::Timestamp::now());
+    for (archive, fate) in present.iter().zip(fates) {
         if archive.path == current || fate == Fate::Kept {
+            continue;
+        }
+        if fate == Fate::Undated {
+            ctx.term.step(&archives::kept_undated(archive));
             continue;
         }
         if fate == Fate::Spared {
@@ -851,7 +857,7 @@ fn report(
     // The recipient keys are named here as well as in the note, because this run is the last
     // moment the user can check they still hold a matching private key
     if let Encryption::Recipients(recipients) = encryption {
-        term.hint(&format!(
+        term.detail(&format!(
             "opens only with the private half of {}",
             if recipients.len() == 1 {
                 "this key"
@@ -889,7 +895,7 @@ fn report(
                 "private repositories are"
             )
         ));
-        term.hint("include them with --repos private");
+        term.detail("include them with --repos private");
     }
     // Only what was not printed as it happened. The manifest keeps every one of them.
     for warning in unsaid {
@@ -922,40 +928,33 @@ fn read_hostname() -> Option<String> {
         })
 }
 
-/// Where a backup makes its working files. A move's archive may be bound for a synced folder or
-/// a stick, so a move makes its bundles and snapshots beside the Radicle home.
-fn scratch_parent(
-    temp_dir: Option<&Path>,
-    purpose: Purpose,
-    home: &Path,
-    destination: Option<PathBuf>,
-) -> Result<PathBuf> {
-    match purpose {
-        Purpose::Move | Purpose::MoveKeepingSource => crate::cmd::beside_the_home(temp_dir, home),
-        Purpose::Backup => Ok(temp_dir
-            .map(Path::to_path_buf)
-            .or(destination)
-            .unwrap_or_else(std::env::temp_dir)),
+/// Makes a backup's working files beside the Radicle home, on a disk that already holds the key,
+/// because the archive's folder may be synced and a client could upload a bundle of a private
+/// repository. A service account may not write there, so its home is the second choice.
+fn working_files(temp_dir: Option<&Path>, purpose: Purpose, home: &Path) -> Result<Scratch> {
+    let beside = crate::cmd::private_scratch(temp_dir, home);
+    match (&beside, purpose, temp_dir) {
+        (Err(_), Purpose::Backup, None) => Scratch::create(home).or(beside),
+        _ => beside,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// Bundles of private repositories in a synced folder leave the machine unencrypted.
     #[test]
-    fn a_move_never_makes_working_files_beside_its_archive() {
-        use super::{Purpose, scratch_parent};
-        use std::path::{Path, PathBuf};
-        let home = Path::new("/home/a/.radicle");
-        let synced = Some(PathBuf::from("/home/a/MEGA"));
-        for purpose in [Purpose::Move, Purpose::MoveKeepingSource] {
-            let parent = scratch_parent(None, purpose, home, synced.clone()).unwrap_or_default();
-            assert_eq!(parent, Path::new("/home/a"), "{purpose:?}");
-            let given = Path::new("/var/tmp/mine");
-            let parent = scratch_parent(Some(given), purpose, home, synced.clone());
-            assert_eq!(parent.unwrap_or_default(), given, "{purpose:?}");
+    fn no_backup_makes_working_files_beside_its_archive() {
+        let scratch = crate::key::tests::TestScratch::create("backup-working-files");
+        let home = scratch.path_of("home");
+        for purpose in [Purpose::Backup, Purpose::Move, Purpose::MoveKeepingSource] {
+            let work = working_files(None, purpose, &home).expect("the parent is writable");
+            let made = work.path_of("any");
+            assert_eq!(
+                made.parent().and_then(Path::parent),
+                home.parent(),
+                "{purpose:?}"
+            );
         }
-        let parent = scratch_parent(None, Purpose::Backup, home, synced.clone());
-        assert_eq!(parent.unwrap_or_default(), Path::new("/home/a/MEGA"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ how to open it, without needing rad-backup to tell them.
 
 Open it with rad-backup:
 
-    rad-backup verify  {{FILE}}     # prove it is complete and readable
+    rad-backup verify  {{FILE}}     # prove it is intact and readable
     rad-backup show    {{FILE}}     # see what is inside
     rad-backup restore {{FILE}}     # put it back
 

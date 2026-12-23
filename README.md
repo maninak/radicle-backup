@@ -161,6 +161,8 @@ The two private repositories were saved. The two public ones are on other nodes,
 | `3` | It ran, but found something you should look at. The output says what. |
 | `4` | It refused because going on was unsafe. Nothing was written. |
 
+A backup with `--stop-node` exits `3` when the node did not start again, and prints the command that starts it. It exits `4`, before it stops the node, when your key has a passphrase and `RAD_PASSPHRASE` is wrong, or is not set and there is no terminal to ask at.
+
 Script against `rad-backup` itself. For example, `rad-backup diff || rad-backup` takes a backup only when something changed. `rad backup` turns every code other than `0` into `1` and adds a line of its own, `✗ Error: rad-backup exited with an error.` That line only means the code was not `0`.
 
 ## What gets backed up
@@ -223,6 +225,8 @@ rad backup verify --identity ~/.ssh/id_ed25519 \
 ```
 
 Prefer the file to `RAD_BACKUP_IDENTITY_PASSPHRASE`, which the variable exists for and which anything that can see the process can read; `RAD_BACKUP_IDENTITY_PASSPHRASE_FILE` names the same file as the flag. One passphrase covers every `--identity` given, and age stops at the first key it cannot unlock, so an unattended run should be handed the one key the archive was encrypted to rather than a directory of them.
+
+Keep the passphrase, or the private half of the key, somewhere that does not die with this disk, because no archive opens without it. An archive encrypted to a key that is only on this machine cannot be opened once the machine is lost.
 
 `--plaintext` writes an unencrypted archive. It says so loudly, `doctor` fails a check while one is the newest archive, and it exists for the case where the archive is going straight into a store that encrypts it for you (restic, borg, an encrypted disk).
 
@@ -386,7 +390,18 @@ Answers "is the newest archive still current?" without a passphrase and without 
 rad-backup diff || rad-backup      # take a new archive only when something changed
 ```
 
-It exits `0` when nothing has changed and `3` when something has. That includes a new or removed repository, new work of yours, and any change to what you seed, follow or block. Right after an upgrade, `diff` can only compare how many repositories you seed and peers you follow. Your next backup lets it name each one.
+It exits `0` when nothing has changed and `3` when something has, or when the last archive falls short: its file is gone or has another size than when it was written, or a repository could not be saved, or a private one was left out. A change is a new or removed repository, new work of yours, and any change to what you seed, follow or block. Right after an upgrade, `diff` can only compare how many repositories you seed and peers you follow. Your next backup lets it name each one.
+
+With `--tier identity` or `--repos none` and a private repository, `diff` always asks for a new archive.
+
+If you move each archive away after the run, `diff` cannot find it and asks for a new one every time.
+
+With `--stdout`, `diff` knows that the archive was written and not that it arrived. Let the pipe fail when either side of it fails, and run `rad-backup verify` on the copy now and then:
+
+```sh
+set -o pipefail                    # bash and zsh
+rad-backup --stdout | ssh backup-host 'cat > radicle.tar.zst.age' || echo "the backup failed" >&2
+```
 
 ## Pruning old archives
 
@@ -396,7 +411,7 @@ rad backup prune --keep 7           # delete the rest, after showing you what go
 rad backup prune --keep 7 --dry-run # ...or just show it
 ```
 
-`prune` deletes only archives of your identity in that directory. Nothing else in the folder is touched. `rad backup --keep 7` does the same right after each backup.
+`prune` deletes only archives of your identity in that directory. Nothing else in the folder is touched. `rad backup --keep 7` does the same right after each backup. An archive dated in the future, from a clock that was wrong, is kept and does not count towards the number.
 
 ## Moving to another machine
 
@@ -456,7 +471,11 @@ rad backup schedule --off           # stop, leaving the unit files in place
 rad backup schedule --every 'Mon,Thu 04:00'   # any systemd calendar expression
 ```
 
-It refuses to enable a timer that cannot work. The timer does not see your shell's PATH, so `schedule` saves the full path of `rad` for it. If it cannot find `rad`, it stops and says so. An unattended run has nobody to type a passphrase at, so a passphrase-encrypted schedule needs `--passphrase-file`. A passphrase exported in your shell does not count, because the timer is started from systemd's own environment rather than yours; one put where systemd keeps it does. `--recipient` and `--plaintext` need no passphrase at all. The timer is `Persistent=true`, so a laptop that was asleep at the appointed hour takes its backup when it wakes.
+It refuses to enable a timer that cannot work. The timer does not see your shell's PATH, so `schedule` saves the full path of `rad` for it. If it cannot find `rad`, it stops and says so. An unattended run has nobody to type a passphrase at, so a passphrase-encrypted schedule needs `--passphrase-file`, and `schedule` reads that file once to check it. `--output` has to be a folder, because a file name would have each run replace the archive before it. When the folder is on a disk of its own, a run while that disk is not mounted fails and writes nothing. A passphrase exported in your shell does not count, because systemd starts the timer with its own environment. One that you set there does count. `--recipient` and `--plaintext` need no passphrase at all. The timer is `Persistent=true`, so a laptop that was asleep at the appointed hour takes its backup when it wakes.
+
+The timer runs only while you are logged in. On a server, run `loginctl enable-linger` once, so that it also runs when you are not.
+
+There is one timer per user, and it backs up one home. `schedule` asks before it switches the timer from another home to this one.
 
 It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep a hand edit to a unit, delete the two marker lines at the top of it; the `env` file has no such escape and is rewritten in full by every run. The package ships the same units under `/usr/lib/systemd/user`, disabled, for anyone who would rather wire it up themselves.
 
@@ -464,8 +483,10 @@ Or with cron, if you prefer:
 
 ```sh
 # every day at 03:17, keep the newest fortnight
-17 3 * * * RAD=$HOME/.radicle/bin/rad RAD_BACKUP_PASSPHRASE_FILE=$HOME/.config/rad-backup/passphrase rad-backup --output /mnt/backups/radicle --keep 14 --yes --quiet
+17 3 * * * RAD=$HOME/.radicle/bin/rad RAD_BACKUP_PASSPHRASE_FILE=$HOME/.config/rad-backup/passphrase RAD_BACKUP_DIR=/mnt/backups/radicle RAD_BACKUP_MOUNT=/mnt/backups rad-backup --keep 14 --yes --quiet
 ```
+
+`RAD_BACKUP_MOUNT` stops a run while no disk is mounted there. Leave it out when the folder is not on a disk of its own.
 
 Point either at a destination that does not die with this disk. A second disk or another machine is the obvious answer, but a directory that a sync client already carries off the machine (MEGA, Dropbox, Drive, Syncthing) counts too, even though it shares a filesystem with your home. `doctor` cannot tell those apart, so it warns when the archive is on the same filesystem and leaves the call to you.
 
@@ -507,11 +528,12 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD_BACKUP_IDENTITY_PASSPHRASE_FILE` | The passphrase for the `--identity` key, read from a file. |
 | `RAD_BACKUP_IDENTITY_PASSPHRASE` | The same, in the environment, which anything that can see the process can read. |
 | `RAD_SOCKET` | The control socket to ask about a running node, instead of the home's own. A command that finds a node on it says so by name rather than acting on the home. |
-| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key; `restore --words` reads it as the restored key's new passphrase. `restore` needs it when the key has a passphrase and there is no terminal to ask at. An empty value counts as not set. |
+| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key; `restore --words` reads it as the restored key's new passphrase. `restore` and `--stop-node` need it when the key has a passphrase and there is no terminal to ask at. An empty value counts as not set. |
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
-| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, the staging copy a restore is checked in, and the network's copies a restore compares it with. Defaults to beside whatever the command is producing, except `--stdout`, which produces no file to sit beside and uses the system temporary directory, and `move` and `verify --deep`, which work beside the Radicle home. |
+| `RAD_BACKUP_TEMP_DIR` | Where working files go: database snapshots, fresh bundles, the staging copy a restore is checked in, and the network's copies a restore compares it with. Defaults to beside the Radicle home, on a disk that already holds your key. |
+| `RAD_BACKUP_MOUNT` | The mount point of the backup disk. `schedule` sets it. A run into `RAD_BACKUP_DIR` stops when nothing is mounted there. |
 | `XDG_STATE_HOME` | Where this tool remembers what it last wrote. Holds no secrets. |
 
 ## What this tool doesn't do

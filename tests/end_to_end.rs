@@ -546,6 +546,7 @@ case "$1 $2" in
 		echo "✗ Error: A passphrase is required"
 		exit 1
 	fi
+	[ ! -e "$root/dies" ] || exit 0
 	[ ! -e "$root/appears" ] || cp -R "$root/appears" "$(cat "$root/appears-at")"
 	[ -z "$(ls "$RAD_HOME/storage")" ] || touch "$root/started-over-a-copy"
 	touch "$root/up"
@@ -665,6 +666,31 @@ esac
             .env("CLICOLOR_FORCE", "1");
         command
     }
+
+    /// Starts the stub's node, and returns a backup of the fixture's home that will stop it.
+    #[cfg(unix)]
+    fn stopping_the_node(&self) -> Command {
+        std::fs::write(self.fixture.path("up"), "").expect("it is writable");
+        while std::os::unix::net::UnixStream::connect(self.fixture.path("s")).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = self.fixture.path("backups").to_string_lossy().into_owned();
+        let mut command = self.fixture.command(
+            &[
+                "--tier",
+                "identity",
+                "--stop-node",
+                "--output",
+                &output,
+                "--yes",
+            ],
+            &self.fixture.home(),
+        );
+        command
+            .env("RAD", self.fixture.path("bin/rad"))
+            .env("RAD_SOCKET", self.fixture.path("s"));
+        command
+    }
 }
 
 #[cfg(unix)]
@@ -678,7 +704,6 @@ impl Drop for Network<'_> {
 }
 
 /// Takes a full backup of the fixture's home.
-#[cfg(unix)]
 fn full_backup(fixture: &Fixture) -> PathBuf {
     let backups = fixture.path("backups");
     let output = backups.to_string_lossy().into_owned();
@@ -1179,6 +1204,65 @@ fn a_restore_with_a_locked_key_and_nobody_to_ask_stops_before_it_writes() {
     let ran = command.env("RAD_PASSPHRASE", "wrong").output();
     let ran = ran.expect("rad-backup runs");
     stops(ran.status.code(), &stderr(&ran));
+}
+
+/// The node that `--stop-node` stops needs the key's passphrase to start again. When nobody could
+/// see `rad` ask for it, the node would stay down.
+#[test]
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn a_backup_leaves_the_node_running_when_nobody_could_unlock_the_key_again() {
+    let fixture = Fixture::create("stop-node-locked");
+    let network = Network::of(&fixture);
+    let command = network.stopping_the_node();
+    let stays_up = |status: Option<i32>, said: &str| {
+        assert_eq!(status, Some(4), "{said}");
+        assert!(!said.contains("stopping the node"), "{said}");
+        assert!(fixture.path("up").exists(), "{said}");
+        assert!(!fixture.path("backups").exists(), "{said}");
+        assert!(said.contains("RAD_PASSPHRASE"), "{said}");
+    };
+
+    let (status, said) = logged_at_a_terminal(&fixture, &command);
+    stays_up(status, &said);
+
+    let mut command = without_a_terminal(&command);
+    let ran = command.env_remove("RAD_PASSPHRASE").output();
+    let ran = ran.expect("setsid runs");
+    stays_up(ran.status.code(), &stderr(&ran));
+
+    let mut command = network.stopping_the_node();
+    let ran = command.env("RAD_PASSPHRASE", "wrong").output();
+    let ran = ran.expect("rad-backup runs");
+    stays_up(ran.status.code(), &stderr(&ran));
+}
+
+/// A node left down receives nothing, and an unattended run shows only its exit status.
+#[test]
+#[cfg(unix)]
+fn a_backup_whose_node_did_not_start_again_exits_3_and_says_how_to_start_it() {
+    let fixture = Fixture::create("stop-node-down");
+    let network = Network::of(&fixture);
+
+    let ran = network.stopping_the_node().output();
+    let ran = ran.expect("rad-backup runs");
+    assert_success(&ran, "a backup whose node came back");
+    assert!(fixture.path("up").exists(), "{}", stderr(&ran));
+
+    fixture.unlock_key();
+    let ran = network.stopping_the_node().output();
+    let ran = ran.expect("rad-backup runs");
+    assert_success(&ran, "a backup of a key without a passphrase");
+    assert!(fixture.path("up").exists(), "{}", stderr(&ran));
+
+    // `rad` says it started the node, and the node is gone right after
+    std::fs::write(fixture.path("dies"), "").expect("it is writable");
+    let ran = network.stopping_the_node().output();
+    let ran = ran.expect("rad-backup runs");
+    assert_checks_failed(&ran, "a backup whose node stayed down");
+    let start = format!("RAD_HOME='{}' rad node start", fixture.home().display());
+    assert!(stderr(&ran).contains(&start), "{}", stderr(&ran));
+    assert!(stderr(&ran).contains("wrote"), "{}", stderr(&ran));
 }
 
 /// A peer can break the network's copy for everyone, so the archive's comes back in its place.
@@ -2471,6 +2555,151 @@ fn diff_is_quiet_until_the_home_moves_on_and_then_says_which_repository_did() {
         report["repositoriesMoved"],
         serde_json::json!([format!("rad:{RID}")])
     );
+}
+
+/// `diff || backup` runs a nightly backup, so a clean `diff` over an archive that cannot be
+/// restored ends all backups.
+#[test]
+fn diff_and_doctor_notice_an_archive_that_was_cut_short_or_deleted() {
+    let fixture = Fixture::create("archive-damaged");
+    let archive = full_backup(&fixture);
+    let exit = |args: &[&str]| fixture.run(args, &fixture.home()).status.code();
+    assert_eq!(exit(&["diff"]), Some(0));
+
+    let whole = std::fs::read(&archive).expect("the archive is readable");
+    std::fs::write(&archive, &whole[..whole.len() / 2]).expect("the archive is writable");
+    assert_eq!(exit(&["diff"]), Some(3));
+    let report = fixture.run(&["doctor", "--json"], &fixture.home());
+    assert_eq!(verdict_of(&report, "backup"), "fail");
+
+    std::fs::remove_file(&archive).expect("the archive is removable");
+    assert_eq!(exit(&["diff"]), Some(3));
+
+    // An archive folder that cannot be looked into, whoever runs the test
+    let folder = archive.parent().expect("it is in a folder");
+    std::fs::remove_dir_all(folder).expect("the folder is removable");
+    std::fs::write(folder, b"").expect("a file goes in its place");
+    assert_eq!(exit(&["diff"]), Some(3));
+}
+
+/// The run that loses a repository is the one whose archive must not replace the last good one.
+#[test]
+#[cfg(unix)]
+fn an_incomplete_backup_replaces_no_archive_and_leaves_diff_asking_for_another() {
+    let fixture = Fixture::create("incomplete-over-good");
+    fixture.stub_rad("private");
+    let archive = fixture.path("backups/mine.tar.zst");
+    let output = archive.to_string_lossy().into_owned();
+    let back_up = || {
+        fixture.run(
+            &["--plaintext", "--output", &output, "--yes"],
+            &fixture.home(),
+        )
+    };
+    assert_success(&back_up(), "a backup of a whole repository");
+    let good = std::fs::read(&archive).expect("the archive is readable");
+
+    let objects = fixture.home().join("storage").join(RID).join("objects");
+    std::fs::remove_dir_all(&objects).expect("the object directory is removable");
+    std::fs::write(&objects, b"not a directory").expect("something else goes in its place");
+    // Two nights in a row, because one archive each night fills the disk
+    let aside = archive.with_file_name("incomplete-mine.tar.zst");
+    for _ in 0..2 {
+        let ran = back_up();
+        assert_checks_failed(&ran, "a backup that lost a repository");
+        assert_eq!(std::fs::read(&archive).ok().as_ref(), Some(&good));
+        let archives: Vec<_> = collect(&fixture.path("backups"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|kind| kind == "zst"))
+            .collect();
+        assert_eq!(archives.len(), 2, "{archives:?}");
+        assert!(archives.contains(&aside), "{archives:?}");
+    }
+    let ran = fixture.run(&["verify", &aside.to_string_lossy()], &fixture.home());
+    assert!(
+        stderr(&ran).contains("1 repository is missing from this archive: stub"),
+        "{}",
+        stderr(&ran)
+    );
+
+    let ran = fixture.run(&["diff", "--json"], &fixture.home());
+    assert_checks_failed(&ran, "a diff after it");
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&ran)).expect("--json prints json");
+    assert_eq!(report["changed"], false, "{report}");
+    assert_eq!(
+        report["privateRepositoriesNotArchived"],
+        serde_json::json!([format!("rad:{RID}")])
+    );
+
+    // Nothing is lost by replacing an archive that lacks a repository itself
+    for path in collect(&fixture.path("backups")) {
+        std::fs::remove_file(path).expect("it is removable");
+    }
+    for _ in 0..2 {
+        assert_checks_failed(&back_up(), "a backup with nothing better there");
+        assert!(archive.is_file() && !aside.exists());
+    }
+}
+
+/// An archive in a plain folder where the backup disk belongs is lost with the machine.
+#[test]
+#[cfg(unix)]
+fn a_scheduled_run_writes_nothing_while_its_disk_is_not_mounted() {
+    let fixture = Fixture::create("unmounted");
+    let disk = fixture.path("disk");
+    std::fs::create_dir(&disk).expect("a mount point with no disk");
+    let ran = fixture
+        .command(&["--yes", "--quiet"], &fixture.home())
+        .env("RAD_BACKUP_DIR", disk.join("radicle"))
+        .env("RAD_BACKUP_MOUNT", &disk)
+        .output()
+        .expect("rad-backup runs");
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert!(!disk.join("radicle").exists());
+}
+
+/// A mistake here shows only when a restore needs the archive that no run could write.
+#[test]
+#[cfg(unix)]
+fn a_schedule_is_refused_when_its_runs_would_fail_and_saves_absolute_paths() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::create("schedule");
+    fixture.stub_rad("private");
+    let systemctl = fixture.path("bin/systemctl");
+    std::fs::write(&systemctl, "#!/bin/sh\n").expect("the stub is writable");
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755))
+        .expect("the stub is executable");
+    let environment = fixture.path("config/rad-backup/env");
+    let schedule = |output: &str| {
+        let path = std::env::var("PATH").unwrap_or_default();
+        fixture
+            .command(
+                &["schedule", "--passphrase-file", "pass", "--output", output],
+                &fixture.home(),
+            )
+            .env("PATH", format!("{}:{path}", fixture.path("bin").display()))
+            .current_dir(fixture.path(""))
+            .output()
+            .expect("rad-backup runs")
+    };
+
+    assert!(!schedule("backups").status.success(), "no passphrase file");
+    std::fs::write(fixture.path("pass"), "secret\n").expect("it is writable");
+    assert!(!schedule("mine.tar.zst.age").status.success(), "one file");
+    assert!(!environment.exists(), "a refusal must install nothing");
+
+    let ran = schedule("backups");
+    assert_success(&ran, "a schedule that can work");
+    let saved = std::fs::read_to_string(&environment).expect("the settings are saved");
+    let value = |name: &str| {
+        let line = saved.lines().find_map(|line| line.strip_prefix(name));
+        PathBuf::from(line.unwrap_or_default())
+    };
+    for name in ["RAD_BACKUP_DIR=", "RAD_BACKUP_PASSPHRASE_FILE="] {
+        assert!(value(name).is_absolute(), "{name} in {saved}");
+    }
 }
 
 /// Takes a `--repos private` archive with a stub `rad`, returning its manifest and stderr.

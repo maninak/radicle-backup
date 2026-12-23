@@ -20,6 +20,12 @@ pub struct Record {
     pub repo_selection: String,
     pub entries: usize,
     pub bytes: u64,
+    /// The size of the archive file, `None` for stdout or from an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
+    /// Whether the run left out a repository it was asked to include.
+    #[serde(default, rename = "incomplete")]
+    pub is_incomplete: bool,
     #[serde(rename = "encrypted")]
     pub is_encrypted: bool,
     /// The repositories whose data the archive included.
@@ -125,6 +131,11 @@ impl Record {
             repo_selection: manifest.repo_selection.as_str().to_string(),
             entries: manifest.entries.len(),
             bytes: manifest.total_bytes(),
+            file_size: archive
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|file| file.len()),
+            // A backup sets this after building the record
+            is_incomplete: false,
             is_encrypted,
             carried: manifest
                 .repos
@@ -154,11 +165,51 @@ impl Record {
         self.carried.contains(rid)
     }
 
+    /// Whether a repository holds work this identity signed after the archive was taken.
+    pub fn predates_work_in(&self, repo: &crate::manifest::RepoRecord, node_id: &str) -> bool {
+        match (repo.sigrefs.get(node_id), self.sigrefs.get(&repo.rid)) {
+            (Some(current), Some(archived)) => current != archived,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    /// Whether the archive's file is still what the run wrote.
+    pub fn file(&self) -> ArchiveFile {
+        let Some(path) = &self.archive else {
+            return ArchiveFile::NoFaultSeen;
+        };
+        match (std::fs::metadata(path), self.file_size) {
+            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => ArchiveFile::Gone,
+            (Err(e), _) => ArchiveFile::Unreachable(e.to_string()),
+            (Ok(file), Some(written)) if file.len() != written => ArchiveFile::Resized {
+                now: file.len(),
+                written,
+            },
+            _ => ArchiveFile::NoFaultSeen,
+        }
+    }
+
     /// Days between the archive and now, or `None` when the stamp does not parse.
     pub fn age_in_days(&self, now: jiff::Timestamp) -> Option<i64> {
         let created: jiff::Timestamp = self.created.parse().ok()?;
         Some(crate::term::days_between(created, now))
     }
+}
+
+/// What a look at the recorded archive's file says, short of opening it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArchiveFile {
+    Gone,
+    /// Nothing could be learned about it, for this reason, as on a disk that fails.
+    Unreachable(String),
+    /// Not the size it was written with, as after a copy or sync that was cut short.
+    Resized {
+        now: u64,
+        written: u64,
+    },
+    /// Nothing wrong was seen, or there was nothing to look at.
+    NoFaultSeen,
 }
 
 /// The path of the record for `did` under the state directory `base`.
@@ -351,6 +402,8 @@ mod tests {
             repo_selection: "private".to_string(),
             entries: 9,
             bytes: 22_371,
+            file_size: None,
+            is_incomplete: false,
             is_encrypted: true,
             carried: BTreeSet::from(["rad:zAAA".to_string()]),
             described: BTreeSet::from(["rad:zAAA".to_string(), "rad:zBBB".to_string()]),

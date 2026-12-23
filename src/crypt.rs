@@ -1362,6 +1362,11 @@ fn refuse_if_empty(
     Ok(passphrase)
 }
 
+/// Refuses a list with a public key that no archive can be encrypted to.
+pub fn check_recipients(specs: &[String]) -> Result<()> {
+    parse_recipients(specs).map(drop)
+}
+
 // age 0.13 deprecates its classic x25519 and ssh recipients for its post-quantum `pq` ones.
 // An archive sealed to a `pq` recipient opens only with age 0.13 or newer, so 0.5.0 and older
 // `age` installs could not read it. Revisit, and seal to `pq`, when archives no longer need to

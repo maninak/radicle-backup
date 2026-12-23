@@ -37,7 +37,7 @@ pub fn run(ctx: &Ctx, args: &Prune) -> Result<()> {
              is missing repositories"
         ));
     }
-    let fates = archives::fates(&completeness, args.keep);
+    let fates = archives::fates(&present, &completeness, args.keep, jiff::Timestamp::now());
     let with_fate = |wanted: Fate| -> Vec<(&Archive, &Completeness)> {
         present
             .iter()
@@ -48,10 +48,14 @@ pub fn run(ctx: &Ctx, args: &Prune) -> Result<()> {
             .collect()
     };
     let doomed = with_fate(Fate::Deleted);
-    let spared: Vec<&Archive> = with_fate(Fate::Spared)
-        .into_iter()
-        .map(|(archive, _)| archive)
-        .collect();
+    let only_archives = |fate| -> Vec<&Archive> {
+        with_fate(fate)
+            .into_iter()
+            .map(|(archive, _)| archive)
+            .collect()
+    };
+    let spared = only_archives(Fate::Spared);
+    let undated = only_archives(Fate::Undated);
 
     if present.is_empty() && crate::cmd::is_gone(&directory) {
         return Err(Error::refused(
@@ -63,6 +67,9 @@ pub fn run(ctx: &Ctx, args: &Prune) -> Result<()> {
                 }
             },
         ));
+    }
+    for archive in undated {
+        ctx.term.detail(&archives::kept_undated(archive));
     }
     if doomed.is_empty() {
         ctx.term.ok(&format!(

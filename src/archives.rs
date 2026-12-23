@@ -152,17 +152,20 @@ pub fn completeness(archives: &[Archive]) -> (Vec<Completeness>, Vec<Error>) {
     let mut notes = Vec::with_capacity(archives.len());
     let mut unreadable = Vec::new();
     for archive in archives {
-        let note = sidecar_path(&archive.path);
-        match read_note(&note) {
-            Ok(Some(text)) => notes.push(Completeness::in_note(&text)),
-            Ok(None) => notes.push(Completeness::Unknown),
-            Err(e) => {
-                unreadable.push(Error::io(&note, e));
-                notes.push(Completeness::Unknown);
-            }
-        }
+        notes.push(noted_completeness(&archive.path).unwrap_or_else(|e| {
+            unreadable.push(e);
+            Completeness::Unknown
+        }));
     }
     (notes, unreadable)
+}
+
+#[cfg(feature = "cli")]
+/// The completeness the note beside one archive states.
+pub fn noted_completeness(archive: &Path) -> Result<Completeness> {
+    let note = sidecar_path(archive);
+    let text = read_note(&note).map_err(|e| Error::io(&note, e))?;
+    Ok(text.map_or(Completeness::Unknown, |text| Completeness::in_note(&text)))
 }
 
 #[cfg(feature = "cli")]
@@ -195,15 +198,35 @@ pub enum Fate {
     Spared,
     /// Past `keep`, and not possibly that archive.
     Deleted,
+    /// Stamped in the future by a clock that was wrong, so nothing tells how old it is.
+    Undated,
 }
 
 #[cfg(feature = "cli")]
-/// Decides each archive's fate under a retention of `keep`, given its notes newest first.
+/// Decides each archive's fate at `now` under a retention of `keep`, given archives newest
+/// first and their notes.
 ///
+/// An archive stamped in the future is kept and counts for nothing. Counted among the newest
+/// `keep`, it would have today's deleted.
 /// The newest `keep` stay. For each settings in the listing, every `Unknown` down to the first
 /// archive complete for those settings stays too, and so does that archive. A note that
 /// falsely says `none` is believed.
-pub fn fates(completeness: &[Completeness], keep: usize) -> Vec<Fate> {
+pub fn fates(
+    archives: &[Archive],
+    completeness: &[Completeness],
+    keep: usize,
+    now: jiff::Timestamp,
+) -> Vec<Fate> {
+    // The newest come first, so the ones from the future are at the front
+    let undated = archives.iter().take_while(|it| it.taken > now).count();
+    let mut decided = vec![Fate::Undated; undated];
+    decided.extend(fates_of(&completeness[undated..], keep));
+    decided
+}
+
+#[cfg(feature = "cli")]
+/// [`fates`] for archives that are all from the past.
+fn fates_of(completeness: &[Completeness], keep: usize) -> Vec<Fate> {
     let mut decided: Vec<Fate> = (0..completeness.len())
         .map(|at| match at < keep {
             true => Fate::Kept,
@@ -238,6 +261,16 @@ pub fn fates(completeness: &[Completeness], keep: usize) -> Vec<Fate> {
         }
     }
     decided
+}
+
+#[cfg(feature = "cli")]
+/// Says why an archive that is [`Fate::Undated`] was kept.
+pub fn kept_undated(archive: &Archive) -> String {
+    format!(
+        "kept {}, dated in the future. Check the clock of the machine that took it, and delete \
+         it yourself when it is no longer needed",
+        archive.name()
+    )
 }
 
 #[cfg(feature = "cli")]
@@ -669,11 +702,40 @@ mod tests {
         ];
         for (completeness, keep, expected) in cases {
             assert_eq!(
-                fates(&completeness, keep),
+                fates_of(&completeness, keep),
                 expected,
                 "{completeness:?} keeping {keep}"
             );
         }
+    }
+
+    /// Two archives from a fast clock would otherwise be the newest two for good, and each night
+    /// would delete the archive it just took.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn an_archive_dated_in_the_future_never_takes_the_place_of_a_current_one() {
+        let now: jiff::Timestamp = "2026-12-22T03:00:00Z".parse().expect("a valid instant");
+        let days = [400, 300, 0, -1, -2];
+        let archives: Vec<Archive> = days
+            .iter()
+            .map(|day| Archive {
+                path: PathBuf::from(format!("{day}.tar.zst")),
+                bytes: 1,
+                taken: now + jiff::SignedDuration::from_hours(24 * day),
+                encrypted: None,
+            })
+            .collect();
+        let complete = vec![Completeness::Complete(Settings::new("state", "private")); days.len()];
+        assert_eq!(
+            fates(&archives, &complete, 2, now),
+            [
+                Fate::Undated,
+                Fate::Undated,
+                Fate::Kept,
+                Fate::Kept,
+                Fate::Deleted
+            ]
+        );
     }
 
     #[cfg(feature = "cli")]

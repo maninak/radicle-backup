@@ -84,6 +84,12 @@ mod platform {
         let right = std::fs::metadata(right).ok()?;
         Some(left.dev() == right.dev())
     }
+
+    /// Whether a disk is mounted at `path`, which then has another device than its parent.
+    pub fn is_a_mount(path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|parent| same_device(path, parent) == Some(false))
+    }
 }
 
 #[cfg(not(unix))]
@@ -146,9 +152,14 @@ mod platform {
         };
         Some(volume(left)? == volume(right)?)
     }
+
+    /// Always, because a missing drive letter already fails on its own here.
+    pub fn is_a_mount(_path: &Path) -> bool {
+        true
+    }
 }
 
-pub use platform::{create_private_file, same_device, set_mode};
+pub use platform::{create_private_file, is_a_mount, same_device, set_mode};
 
 /// Creates a directory only its owner can enter, with that mode from the moment it exists.
 ///

@@ -13,7 +13,7 @@ use crate::term::{Term, Verbosity};
 use crate::{cli, cmd, db, error, man};
 
 fn backup_exit_code(outcome: cmd::backup::Outcome) -> ExitCode {
-    if outcome.is_incomplete {
+    if outcome.is_incomplete || outcome.is_node_left_down {
         ExitCode::from(crate::error::EXIT_CHECKS_FAILED)
     } else {
         ExitCode::SUCCESS
@@ -119,7 +119,7 @@ fn global_from_env(global: &Global) -> Global {
 
 fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
-        // Exit 3 when a run wrote an archive but lost a repository, the code `doctor` and
+        // Exit 3 when a run lost a repository or left the node down, the code `doctor` and
         // `diff` use for "it worked and you should look", so a timer can tell the two apart
         None => cmd::backup::run(
             ctx,

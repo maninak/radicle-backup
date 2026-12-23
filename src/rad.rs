@@ -96,7 +96,7 @@ impl Rad {
     }
 
     pub fn start_node(&self) -> Result<bool> {
-        self.tool.passthrough(&["node", "start"])
+        self.tool.for_node_start().passthrough(&["node", "start"])
     }
 
     /// Starts the node without a word to the user. Returns what `rad` said when it failed.
