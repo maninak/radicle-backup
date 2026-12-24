@@ -365,6 +365,13 @@ fn taken_by_name(name: &str, short: &str) -> Option<jiff::Timestamp> {
 }
 
 #[cfg(feature = "cli")]
+/// Whether `name` is one [`archive_name`] gives an archive of this identity.
+pub(crate) fn is_dated_name(name: &str, node_id: &str) -> bool {
+    let short: String = node_id.chars().take(SHORT_NODE_ID_LEN).collect();
+    taken_by_name(name, &short).is_some()
+}
+
+#[cfg(feature = "cli")]
 /// Lists every archive of this identity in `directory`, newest first, failing when any could
 /// not be examined.
 ///

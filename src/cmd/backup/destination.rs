@@ -2,10 +2,13 @@
 
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::archives::{Completeness, archive_name, file_stamp, noted_completeness, sidecar_path};
+use crate::archives::{
+    Completeness, archive_name, file_stamp, is_dated_name, noted_completeness, sidecar_path,
+};
 use crate::cli::Create;
 use crate::cmd::Commands;
 use crate::crypt::Encryption;
@@ -29,15 +32,16 @@ pub(super) enum Destination {
         /// The open partial. Its lock is how another run tells that this one still writes it
         writing: RefCell<Option<File>>,
         committed: std::cell::Cell<bool>,
+        /// Whose archive it is, so a run deletes no other identity's leftovers
+        node_id: String,
     },
 }
 
 /// Removes the `.partial` of an uncommitted archive, because nothing lists or prunes those.
 ///
 /// A signal kills the process without running this, so Ctrl-C mid-write leaves the `.partial`
-/// until the next run to the same file name deletes it. A dated name never repeats, so its
-/// `.partial` stays until the user deletes it. Revisit if this tool ever grows a
-/// signal handler.
+/// until the next run to the same file name deletes it, or for a dated name, a run of the same
+/// identity to the same folder [`QUIET`] later. Revisit if this tool ever grows a signal handler.
 impl Drop for Destination {
     fn drop(&mut self) {
         if let Self::File {
@@ -60,13 +64,14 @@ impl Destination {
                 final_path,
                 partial_path,
                 writing,
+                node_id,
                 ..
             } => {
-                delete_dead_archives(term, final_path);
+                delete_dead_archives(term, final_path, node_id);
                 let file = create_partial(partial_path)?;
                 let handle = file.try_clone().map_err(|e| Error::io(partial_path, e))?;
                 writing.replace(Some(handle));
-                Ok(Box::new(file))
+                Ok(Box::new(Partial(file)))
             }
         }
     }
@@ -80,6 +85,7 @@ impl Destination {
                 aside,
                 writing,
                 committed,
+                ..
             } => {
                 // Held to the end, so no other run takes the partial for a dead one's
                 let file = writing.take().expect("an archive is written before this");
@@ -101,7 +107,12 @@ impl Destination {
                 };
                 // `Write::flush` on a `File` is a no-op, so without `sync_all` the rename
                 // can reach the disk before the bytes and a crash leaves an empty finished file
-                file.sync_all().map_err(|e| Error::io(partial_path, e))?;
+                file.sync_all()
+                    .map_err(|e| Error::io(partial_path, when_deleted(e)))?;
+                // The archive and the note already there stay when this one is gone
+                partial_path
+                    .symlink_metadata()
+                    .map_err(|e| Error::io(partial_path, when_deleted(e)))?;
                 // The note there describes the archive being replaced. A run killed before it writes
                 // its own would leave a good archive marked incomplete, which the next incomplete
                 // one replaces. A note that stays is reported once the archive is written.
@@ -115,15 +126,55 @@ impl Destination {
     }
 }
 
-/// Deletes the partials that killed runs to `final_path` left.
-fn delete_dead_archives(term: &Term, final_path: &Path) {
+/// A partial being written.
+struct Partial(File);
+
+impl Write for Partial {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes).map_err(when_deleted)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Says what happened when an error means that the partial is gone. A machine that cannot see
+/// the lock on it may have deleted it, and NFS then calls the open file stale.
+fn when_deleted(error: std::io::Error) -> std::io::Error {
+    match error.kind() {
+        kind @ (ErrorKind::NotFound | ErrorKind::StaleNetworkFileHandle) => std::io::Error::new(
+            kind,
+            "the unfinished archive was deleted before it was complete, so no backup was made. \
+             Run it again when no other backup writes there",
+        ),
+        _ => error,
+    }
+}
+
+/// How long a dated partial goes unwritten before it counts as dead, because a lock may not show
+/// a run on another machine that writes to the same folder. Under a day, so a daily backup clears
+/// what the one before it left.
+const QUIET: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Deletes the partials that killed runs left, those to `final_path` and those to a dated name
+/// of this identity that nothing wrote to for [`QUIET`].
+///
+/// One to `final_path` goes whatever its age, because on a small disk the retry of a killed run
+/// needs its space.
+fn delete_dead_archives(term: &Term, final_path: &Path, node_id: &str) {
     let archive = final_path.file_name().unwrap_or_default();
     // Version 0.7.0 and older gave every run to one file this name
     let old_partial = final_path.with_extension("partial");
     let old_name = old_partial.file_name().unwrap_or_default();
     let is_wanted = |entry: &std::fs::DirEntry| {
         let name = entry.file_name();
-        name == old_name || target_of(&name) == Some(archive.as_encoded_bytes())
+        name == old_name
+            || target_of(&name).is_some_and(|target| {
+                target == archive.as_encoded_bytes()
+                    || (std::str::from_utf8(target).is_ok_and(|it| is_dated_name(it, node_id))
+                        && is_quiet(entry))
+            })
     };
     for (path, e) in delete_dead_partials(folder_of(final_path), is_wanted) {
         term.warn(&format!(
@@ -132,6 +183,12 @@ fn delete_dead_archives(term: &Term, final_path: &Path) {
         ));
         term.detail("delete the file yourself if no backup is running");
     }
+}
+
+/// Whether nothing wrote to a file for [`QUIET`]. A time in the future says nothing.
+fn is_quiet(entry: &std::fs::DirEntry) -> bool {
+    let written = entry.metadata().and_then(|it| it.modified());
+    written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= QUIET))
 }
 
 /// Fsyncs the directory, so the rename survives a crash.
@@ -205,6 +262,7 @@ pub(super) fn prepare(
         final_path,
         writing: RefCell::new(None),
         committed: std::cell::Cell::new(false),
+        node_id: identity.node_id(),
     })
 }
 
@@ -330,9 +388,11 @@ mod tests {
         drop(killed);
         let other = scratch.path_of("other.tar.zst.01234567.partial");
         let old = scratch.path_of("mine.tar.partial");
-        for path in [&left, &old, &other] {
+        // Fresh, because a retry on a nearly full disk needs the space at once
+        for path in [&left, &old] {
             std::fs::write(path, b"half").expect("the scratch directory is writable");
         }
+        leave_unwritten(&other);
 
         let next = to_file(&path);
         let term = Term::new(true, crate::term::Verbosity::Quiet, true);
@@ -342,6 +402,107 @@ mod tests {
         assert!(!left.exists(), "the leftover is still there");
         assert!(!old.exists(), "the leftover of 0.7.0 is still there");
         assert!(other.exists(), "the partial of another archive is gone");
+    }
+
+    #[test]
+    fn a_run_whose_partial_is_gone_leaves_the_finished_archive_and_its_note() {
+        let scratch = crate::key::tests::TestScratch::create("lost-partial");
+        let path = scratch.path_of("mine.tar.zst");
+        let note = sidecar_path(&path);
+        for path in [&path, &note] {
+            std::fs::write(path, b"older").expect("the scratch directory is writable");
+        }
+        let destination = to_file(&path);
+        let Destination::File { partial_path, .. } = &destination else {
+            panic!("a path is not stdout");
+        };
+        let term = Term::new(true, crate::term::Verbosity::Quiet, true);
+        let file = destination.open(&term).expect("it opens");
+        drop(file);
+        std::fs::remove_file(partial_path).expect("it is removable");
+
+        let failed = destination
+            .commit(&term, false)
+            .expect_err("nothing is left to commit");
+
+        assert!(
+            matches!(&failed, Error::Io { path, .. } if path == partial_path),
+            "{failed}"
+        );
+        for path in [&path, &note] {
+            assert_eq!(std::fs::read(path).expect("it is there"), b"older");
+        }
+    }
+
+    #[test]
+    fn a_dated_run_deletes_only_what_killed_runs_of_its_own_identity_left() {
+        let scratch = crate::key::tests::TestScratch::create("killed-dated-run");
+        let folder = scratch.path_of("backups");
+        std::fs::create_dir(&folder).expect("the scratch directory is writable");
+        let leave = |name: &str| {
+            let path = folder.join(name);
+            leave_unwritten(&path);
+            path
+        };
+        let dead = leave("old-name-z6MkvAFBkdph-20260101T000000Z.tar.zst.01234567.partial");
+        let dead_encrypted = leave("me-z6MkvAFBkdph-20260102T000000Z.tar.zst.age.01234567.partial");
+        let live = leave("me-z6MkvAFBkdph-20260103T000000Z.tar.zst.01234567.partial");
+        let recent = "me-z6MkvAFBkdph-20260104T000000Z.tar.zst.01234567.partial";
+        std::fs::write(folder.join(recent), b"half").expect("the folder is writable");
+        let kept = [
+            // Another machine may be writing this, and its lock does not show here
+            folder.join(recent),
+            leave("me-z6MkiTBz1ymu-20260101T000000Z.tar.zst.01234567.partial"),
+            leave("me-z6MkvAFBkdph-20260101T000000Z.tar.zst"),
+            // Version 0.7.0 locked nothing, so its run may still be writing this
+            leave("me-z6MkvAFBkdph-20260101T000000Z.tar.partial"),
+            leave("me-z6MkvAFBkdph-20260101T000000Z.tar.zst.mine.partial"),
+            leave("me-z6MkvAFBkdph-holiday.tar.zst.01234567.partial"),
+        ];
+        let writer = File::open(&live).expect("it opens");
+        writer.try_lock().expect("nothing else locks it");
+
+        let term = Term::new(true, crate::term::Verbosity::Quiet, true);
+        let _file = to_file(&folder).open(&term).expect("it opens");
+
+        assert!(!dead.exists(), "the leftover is still there");
+        assert!(!dead_encrypted.exists(), "the leftover is still there");
+        assert!(live.exists(), "the partial of a live run is gone");
+        for path in kept {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_leftover_stays_and_so_does_its_target() {
+        let scratch = crate::key::tests::TestScratch::create("linked-leftover");
+        let target = scratch.path_of("precious");
+        std::fs::write(&target, b"precious").expect("the scratch directory is writable");
+        let link = scratch.path_of("me-z6MkvAFBkdph-20260101T000000Z.tar.zst.01234567.partial");
+        std::os::unix::fs::symlink(&target, &link).expect("a symlink is creatable");
+        // The link's own time is what a run reads, so it is made old too
+        let aged = std::process::Command::new("touch")
+            .args(["-h", "-t", "202601010000"])
+            .arg(&link)
+            .status()
+            .expect("touch runs");
+        assert!(aged.success(), "the link's time was not set");
+
+        let term = Term::new(true, crate::term::Verbosity::Quiet, true);
+        let destination = to_file(target.parent().expect("it has a folder"));
+        let _file = destination.open(&term).expect("it opens");
+
+        assert!(link.is_symlink(), "the link is gone");
+        assert_eq!(std::fs::read(&target).expect("it is there"), b"precious");
+    }
+
+    /// Writes a partial that nothing has written to for [`QUIET`].
+    fn leave_unwritten(path: &Path) {
+        std::fs::write(path, b"half").expect("the folder is writable");
+        let file = File::options().write(true).open(path).expect("it opens");
+        file.set_modified(std::time::SystemTime::now() - QUIET)
+            .expect("its time can be set");
     }
 
     fn to_file(path: &Path) -> Destination {
