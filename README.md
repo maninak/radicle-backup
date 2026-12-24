@@ -10,7 +10,7 @@
 
 **Back up, restore and move a [Radicle](https://radicle.xyz) identity, node state and repositories. `rad backup`.**
 
-A Radicle key cannot be reissued: lose it and nothing on the network can give back the ability to sign as yourself, push to your own repositories, or govern a repository you are the only delegate of. This tool writes that key, and everything around it that the network cannot restore, into one encrypted file.
+A Radicle key cannot be reissued. If you lose it, nothing on the network can give back the ability to sign as yourself, push to your own repositories, or govern a repository you are the only delegate of. This tool writes that key, and everything around it that the network cannot restore, into one encrypted file.
 
 ```sh
 rad backup doctor               # what would you lose right now, and what fixes it
@@ -19,17 +19,14 @@ rad backup restore <archive>    # put it all back, here or on another machine
 rad backup move <output-path>   # move everything to a new computer
 ```
 
-Beyond copying files:
-
-- The default archive includes what the network will not hand back and skips what it will: a public repository is on other nodes, a private one is by default nowhere else at all. A default archive is usually KiBs to MiBs. Large private repositories make it bigger.
-- Already running borg or restic? `rad backup --stdout` writes the archive to their stdin.
+- The default archive holds what the network cannot give back, such as your key, your settings and your private repositories, which by default are on no other node. It leaves out public ones, which other nodes normally have. `rad backup doctor` warns about any your node has seen on no other node.
+- If you already run borg or restic, `rad backup --stdout` writes the archive to their stdin.
 - `restore` compares every restored repository with the network before handing control back, because pushing on top of stale signed refs makes your own peer history diverge for good.
-- An archive is `tar` inside `zstd` inside optional `age`, with recovery instructions and a shell script inside it: `tar`, `zstd` and (when encrypted) `age` open it, and `git` and a POSIX shell put it back, without this tool.
-- `doctor` reports what would be lost right now and names the command that fixes each failing line.
+- An archive is `tar` inside `zstd` inside optional `age`, with recovery instructions and a shell script inside it, so you can restore it without this tool.
 
 ## Install
 
-Put `rad-backup` on your `PATH` and `rad backup` works too, so you can write every example below either way. It also needs `git` and `rad` on `PATH`. Without `rad`, a backup cannot tell which repositories are private and may leave them out, and `restore` can neither compare anything with the network nor rebuild the lists of issues and patches.
+Put `rad-backup` on your `PATH` and `rad backup` works too. It also needs `git` and `rad` on `PATH`. Without `rad`, a backup may leave out private repositories, and `restore` can neither compare anything with the network nor rebuild the lists of issues and patches.
 
 <details>
 <summary><b>Debian, Ubuntu and derivatives</b></summary>
@@ -41,7 +38,14 @@ sudo apt update &&
 sudo apt install radicle-backup
 ```
 
-The package also installs `rad-restore`, so `rad restore <archive>` works too. Updates arrive through `apt upgrade` like anything else, and through `unattended-upgrades` if you enable this origin for it (see [Automatic updates](#automatic-updates)).
+The package also installs `rad-restore`, so `rad restore <archive>` works too. Updates arrive through `apt upgrade`. To get them through `unattended-upgrades`, allow the origin:
+
+```
+// /etc/apt/apt.conf.d/51unattended-upgrades-radicle
+Unattended-Upgrade::Allowed-Origins {
+    "radicle-tools:stable";
+};
+```
 
 </details>
 
@@ -64,7 +68,7 @@ curl -fsSL https://github.com/maninak/radicle-backup/releases/latest/download/ra
 sudo install -m 755 rad-backup-x86_64-unknown-linux-musl/rad-backup /usr/local/bin/
 ```
 
-Every release ships `sha256sums.txt` and a signature beside it, and `verify.sh` in the same release checks both. It trusts the `allowed_signers` next to itself, and the copy in the release came from the same place as the binary, so run the one from a Radicle clone:
+Every release has signed checksums. Check them with `verify.sh` from a Radicle clone, because the copy in the release came from the same place as the binary:
 
 ```sh
 rad clone rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J &&
@@ -80,14 +84,12 @@ radicle-backup/packaging/release/verify.sh <the directory you downloaded into>
 cargo install --locked radicle-backup
 ```
 
-The Rust floor is `rust-version` in `Cargo.toml`, and `cargo` says so if yours is older.
-
 </details>
 
 <details>
 <summary><b>Tab completion</b></summary>
 
-The Debian package and the Nix flake install completions for bash, fish and zsh already. Everywhere else, run the one line for your shell.
+The Debian package and the Nix flake install completions already. Everywhere else, run the line for your shell.
 
 bash:
 
@@ -107,7 +109,7 @@ fish:
 rad-backup completions fish > ~/.config/fish/completions/rad-backup.fish
 ```
 
-Completion fires on `rad-backup <TAB>`, not on `rad backup <TAB>`: `rad` ships no completions of its own, so a shell has nothing to hand the subcommand off to.
+Completion fires on `rad-backup <TAB>`, not on `rad backup <TAB>`.
 
 </details>
 
@@ -137,11 +139,9 @@ rad backup paper                        # a printable recovery sheet, for the dr
 rad backup prune --keep 7               # delete the older ones, keeping the newest 7
 ```
 
-**`verify` and `show` can be given no archive**, and then act on the newest archive of this identity they can find, saying on stderr which one that was. They look in `RAD_BACKUP_DIR` when it is set, else in the directory the last archive went to, else in the working directory. Naming a path is always allowed and always wins. `restore` is the exception and always wants an explicit path, because restoring the wrong archive is not a mistake to default into.
+`verify` and `show` without an archive use the newest one of this identity, in `RAD_BACKUP_DIR` when it is set, else in the directory the last archive went to, else in the working directory. `restore` always wants an explicit path.
 
-`doctor`, `diff`, `ls`, `show`, `verify` and `--dry-run` are the read-only verbs: none of them writes to your home, and none of them needs the node stopped. The one exception is standard SQLite behaviour: reading the node's database, as `rad` itself does, can leave a small, harmless helper file beside it.
-
-Every knob that is not a one-off is an environment variable, so a run is configured the way `rad` itself is. They are listed under [Configuration](#configuration).
+`doctor`, `diff`, `ls`, `show`, `verify` and `--dry-run` change none of your data, and none of them needs the node stopped.
 
 ### Example output
 
@@ -167,7 +167,7 @@ Taking the default archive of a home with four repositories, two of them private
     rad backup verify ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 
-The two private repositories were saved. The two public ones are on other nodes, so they were left out. A plain-text note is written beside every archive as `<name>.README.txt`, saying what the file is and how to open it, for whoever finds it without this tool.
+The two private repositories were saved. The two public ones are on other nodes, so they were left out.
 
 ### Exit codes
 
@@ -179,7 +179,7 @@ The two private repositories were saved. The two public ones are on other nodes,
 | `3` | It ran, but found something you should look at. The output says what. |
 | `4` | It refused because going on was unsafe. Nothing was written. |
 
-Script against `rad-backup` itself. For example, `rad-backup diff || rad-backup` takes a backup only when something changed. Before Radicle 1.11, `rad backup` turns every code other than `0` into `1` and adds a line of its own, `✗ Error: rad-backup exited with an error.` That line only means the code was not `0`. From 1.11 on, `rad backup` exits with the same code as `rad-backup`.
+In scripts, call `rad-backup`. Before Radicle 1.11, `rad backup` turns every code other than `0` into `1` and adds `✗ Error: rad-backup exited with an error.`, which only means the code was not `0`.
 
 ## What gets backed up
 
@@ -187,32 +187,13 @@ Three tiers, each a superset of the one above it. The default is `state`.
 
 | Tier | Includes | Size | For |
 |---|---|---|---|
-| `identity` | Keys and `config.json` | ~1 KiB | The absolute minimum. Everything else can be rebuilt from the network, slowly. |
+| `identity` | Keys and `config.json` | ~1 KiB | The absolute minimum. |
 | `state` *(default)* | ...plus seeding and following policies, aliases, inbox state, an inventory of every repository, and your private repositories | KiBs to MiBs | Daily use. |
 | `full` | ...plus every repository that is yours | MiBs to GiBs | Leaving a machine, or being the only copy. |
 
 `--repos` overrides what the tier implies: `none`, `private`, `mine`, `seeded`, `all`.
 
-The archive itself is `tar` inside `zstd` inside optional `age`, and holds:
-
-```
-manifest.json                 what is in here, with a sha256 of every entry
-keys/radicle                  the private key, byte for byte as it was on disk
-keys/radicle.pub              the public key
-config.json                   the node config
-policies.json                 seeding and following policies, as readable JSON
-aliases.json                  the peer aliases this node had learned
-node/policies.db              the policy database itself, snapshotted consistently
-node/notifications.db         inbox read state
-repos/<rid>.bundle            a git bundle holding every ref of a repository
-repos/<rid>.config            that repository's git config
-RESTORE.md                    how to get all of this back without this tool
-restore.sh                    a script that does it, needing only git and a POSIX shell
-```
-
-The manifest is written last, after every entry. `verify` reads it both directions: an entry that is listed but missing, and an entry that is present but unlisted, are both reported.
-
-`node.db` (which nodes hold which repositories, and how to reach them) is excluded by default because a node rebuilds it from gossip within minutes; `--with-node-db` includes it. The COB cache is never archived, because it is rebuilt from the repositories that are.
+`node.db`, the record of known nodes, is left out because a node rebuilds it within minutes. `--with-node-db` includes it. [`ARCHIVE-FORMAT.md`](ARCHIVE-FORMAT.md) lists every file in an archive, and the `<name>.README.txt` beside each archive says how to open it.
 
 ## Encryption
 
@@ -224,7 +205,7 @@ RAD_BACKUP_PASSPHRASE=... rad backup         # for cron
 rad backup --passphrase-file ~/.secret       # the file's contents, minus any trailing newline
 ```
 
-Or to a key rather than a passphrase, which is what you want when a machine takes its own backups and must not hold anything that can read them:
+Or to a key, for a machine that takes its own backups and must not hold anything that can read them:
 
 ```sh
 rad backup --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
@@ -232,7 +213,7 @@ rad backup --recipient "$(cat ~/.ssh/id_ed25519.pub)"     # ssh keys work too
 rad backup restore --identity ~/.ssh/id_ed25519 <archive>
 ```
 
-An ssh key usually has a passphrase of its own, and that is a different secret from the archive's: an archive written to a recipient has no passphrase, and the one you are asked for opens the key. It is asked for at the terminal, or read from a file, or taken from the environment:
+An archive written to a key has no passphrase. If you are asked for one, it is the ssh key's own:
 
 ```sh
 rad backup verify --identity ~/.ssh/id_ed25519 <archive>                        # asks
@@ -240,13 +221,13 @@ rad backup verify --identity ~/.ssh/id_ed25519 \
     --identity-passphrase-file ~/.secret <archive>                              # for cron
 ```
 
-Prefer the file to `RAD_BACKUP_IDENTITY_PASSPHRASE`, which the variable exists for and which anything that can see the process can read; `RAD_BACKUP_IDENTITY_PASSPHRASE_FILE` names the same file as the flag. One passphrase covers every `--identity` given, and age stops at the first key it cannot unlock, so an unattended run should be handed the one key the archive was encrypted to rather than a directory of them.
+In an unattended run, pass only the `--identity` the archive was encrypted to, because the run stops at the first key the passphrase cannot unlock.
 
 Keep the passphrase, or the private half of the key, somewhere that does not die with this disk, because no archive opens without it.
 
-`--plaintext` writes an unencrypted archive. It says so loudly, `doctor` fails a check while one is the newest archive, and it exists for the case where the archive is going straight into a store that encrypts it for you (restic, borg, an encrypted disk).
+`--plaintext` writes an unencrypted archive, for a store that encrypts it for you (restic, borg, an encrypted disk). `doctor` fails a check while one is the newest archive.
 
-The private key inside keeps whatever protection it already had. If it had no passphrase of its own, the archive's encryption is the only thing standing between a copied file and your identity, and every command that notices says so.
+If your key has no passphrase of its own, only the archive's encryption protects it, and anyone who opens a copy can sign as you.
 
 ## Restoring
 
@@ -284,41 +265,25 @@ rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
     rad node start
 ```
 
-Everything is unpacked into a staging directory first and every digest is checked before a single byte reaches the home, so a truncated or tampered archive cannot leave you with half an identity.
+A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the config and the databases. It keeps the key when it is the same one, and any repository that has newer work than the archive. The home's `config.json` and policies, and any commits the installed copy lacks, are [kept aside](#commits-kept-aside). When the home has a different key, the restore asks first and then keeps the old one as `radicle.retired`. To get back into a key whose passphrase you forgot, move `keys/radicle` out of the home first, so that the archive's key and passphrase replace it.
 
-A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the config and the databases. It keeps the key when it is the same one, and any repository that has newer work than the archive. When the home has a different key, the restore asks first and then keeps the old one as `radicle.retired`. The home's `config.json` and policies, and any commits the installed copy lacks, are [kept aside](#commits-kept-aside). To get back into a key whose passphrase you forgot, move `keys/radicle` out of the home first, so that the archive's key and passphrase replace it. When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes. `SECURITY.md` explains how links are handled.
+When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes.
 
 [//]: # (The old heading's anchor. Links already sent out still use it.)
 <a id="the-fork-hazard-and-what-this-does-about-it"></a>
 
 ### Diverged history, and what this does about it
 
-Radicle signs your work in each repository with your key. Say you restore a backup taken before your last push. The restored repository is now behind what other nodes already hold from you. If you commit and push on top of it, you sign a second, conflicting history under your own identity. Starting the node can be enough. Other nodes cannot merge the two.
+If you restore a backup taken before your last push and then write on top of it, you sign a second, conflicting history under your own identity. Starting the node can be enough. Other nodes cannot merge the two.
 
-So before it writes to your home, `restore` clones each archived repository from the nodes your config names and installs the copy that has more. Of those, it asks about a private repository only the delegates and the nodes on its allow list, because any other would learn its id. When each copy has work that the other lacks, it installs the network's and keeps the archive's commits [aside](#commits-kept-aside).
+So before it writes to your home, `restore` gets each archived repository from the nodes your config names (a private one only from those allowed to have it) and installs the copy that has more. When each copy has work that the other lacks, it installs the network's and keeps the archive's commits [aside](#commits-kept-aside).
 
-Two things are up to you:
+Do these two things yourself:
 
 - Name your seeds in `preferredSeeds` in `config.json` before you back up. `restore` asks only the nodes in the archive's config, and `rad` 1.10.3 and later writes none into a new one.
 - Stop the node on every other machine that has your key before you restore, because other nodes accept one connection per key.
 
-`restore` exits `3` and names each repository it could not settle, for example because a node gave no answer or there was no node to ask. Do not start the node, write in that repository or announce it until you have checked it:
-
-```
-! restored alice into ~/.radicle. Check 1 repository before you start your node.
-  repositories: 2
-  policies: seed 16 repositories, follow 3 nodes
-
-! 1 repository could not be compared with the network. Do not start your node or write in it yet:
-    example-tool  rad:z<rid>
-      rad: ✗ Error: timed out reading from control socket
-  no answer about example-tool from:
-    z6Mk<nid>
-  starting your node could split your history for good, if another node has newer work of yours
-  to check it, run:
-    rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age --force
-  if a node still gives no answer, see "Checking a repository yourself" in the README
-```
+`restore` exits `3` and names each repository it could not settle, for example because a node gave no answer or there was no node to ask. Do not start the node, write in that repository or announce it until you have checked it.
 
 #### Checking a repository yourself
 
@@ -334,7 +299,7 @@ If a node in your config is gone for good, check with the others instead. After 
 
 #### Commits kept aside
 
-`restore` puts what it keeps aside in `~/.radicle/kept-by-restore/`: the home's config and policies when the archive's differ, and a git bundle of each copy that has commits the installed one lacks, yours or a peer's. `restore` prints each path. To get your work out of a bundle, fetch it in a working copy and pick what you need:
+`restore` keeps two things in `~/.radicle/kept-by-restore/` and prints each path: the home's config and policies when the archive's differ, and a git bundle of each copy that has commits the installed one lacks. To get your work out of a bundle, fetch it in a working copy:
 
 ```sh
 git bundle list-heads ~/.radicle/kept-by-restore/<file>.bundle
@@ -344,19 +309,17 @@ git fetch ~/.radicle/kept-by-restore/<file>.bundle \
 
 #### Stopping a restore
 
-A restore that you stop cleans up after itself. Run it again before you start the node, with `--force` if it had already installed the identity.
+Run a restore that you stopped again before you start the node, with `--force` if it had already installed the identity.
 
 #### Without a network
 
-`--no-sync` turns the comparison off, for a machine with no network. When the archive has repositories, the restore then exits `3`, because none of them was checked. Run it again with `--force` and without `--no-sync` when the machine is online, before you start the node or write in a repository.
+`--no-sync` turns the comparison off. When the archive has repositories, the restore then exits `3`, because none of them was checked. Run it again with `--force` and without `--no-sync` when the machine is online, before you start the node or write in a repository.
 
-`--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for restoring into a Radicle whose schema has moved past the archived one.
-
-A repository the archive included and this run could not put back is named and costs exit `3`, the same as a repository at risk of diverging: the rest of the restore stands, and the archive is untouched.
+`--replay-policies` re-applies the seeding and following policies through `rad` instead of copying the policy database, for when the installed Radicle cannot read the archived one.
 
 ### Restoring without this tool
 
-If this program is gone, or does not run where you are:
+You need `tar`, `zstd`, `git`, a POSIX shell and, for an encrypted archive, `age`:
 
 ```sh
 age -d alice-....tar.zst.age | zstd -dc | tar -x     # or: zstd -dc ... | tar -x, if plaintext
@@ -364,7 +327,7 @@ cat RESTORE.md                                       # the whole procedure, in p
 sh restore.sh ~/.radicle                             # or just run it
 ```
 
-`restore.sh` needs `git` and a POSIX shell. It uses `jq` when it is installed, to set each restored repository's `HEAD`, and skips that step when it is not. It takes the target home as its argument, falling back to `$RAD_HOME` and then to `$HOME/.radicle`, and refuses to write into a home that already holds a key, repositories, a node database or a config.
+`restore.sh` takes the target home as its argument, falling back to `$RAD_HOME` and then to `$HOME/.radicle`, and refuses a home that already holds a key, repositories, a node database or a config. Install `jq` first if you can, because without it no restored repository gets its `HEAD` set.
 
 It compares nothing with the network, so follow step 4 of `RESTORE.md` before you start the node. Then delete the folder you extracted into, because your private key is in it.
 
@@ -390,21 +353,19 @@ recovery check of /home/alice/.radicle
   each ✗ is a way to lose your identity or your data. The line under it is the fix.
 ```
 
-The left of each line names what was looked at. The right says what was found. `✓` passed. `!` is a warning. `✗` is a way to lose your identity or your data. `?` could not be checked. `·` was skipped because there is nothing to check yet, such as an archive before your first backup. A `-->` line says what to do about the line above it, usually as a command to run.
+`?` marks what could not be checked, and `·` what has nothing to check yet.
 
-`key copies` is the only check about a machine that is not this one, and so it reports a possibility rather than a finding: this tool cannot see the other machine. `archive encryption` is the only one that opens anything, and only far enough to prove the `--identity` key on hand still unwraps the archive.
-
-`doctor --json` prints the same report as structured data, with a `skipped` count beside `unknown`. `doctor` exits `3` when any check fails. It also exits `3` when no check passed or warned. Skipped and unknown checks never change the exit code on their own.
+`doctor` exits `3` when any check fails, or when none passed or warned. `--json` prints the same report as structured data.
 
 ## `diff`
 
-Answers "is the newest archive still current?" without a passphrase and without opening it, by comparing this tool's own record of what it wrote with what is in the home now.
+Answers "is the newest archive still current?" without a passphrase.
 
 ```sh
 rad-backup diff || rad-backup      # take a new archive only when something changed
 ```
 
-It exits `0` when nothing has changed and `3` when something has, or when the last archive is gone, damaged or incomplete. A change is a new or removed repository, new work of yours, and any change to what you seed, follow or block.
+It exits `0` when nothing has changed, and `3` when something has or when the last archive is gone, damaged or incomplete. It looks at your repositories, your work in them, and what you seed, follow or block, but not at `config.json` or your key, so take a backup yourself after you change those.
 
 If you move each archive away after the run, `diff` cannot find it and asks for a new one every time. With `--stdout` it cannot tell whether the archive arrived, so put `set -o pipefail` in the script that pipes it, and run `rad-backup verify` on the copy now and then.
 
@@ -416,7 +377,7 @@ rad backup prune --keep 7           # delete the rest, after showing you what go
 rad backup prune --keep 7 --dry-run # ...or just show it
 ```
 
-`prune` deletes only archives of your identity in that directory. Nothing else in the folder is touched. `rad backup --keep 7` does the same right after each backup.
+`prune` deletes only archives of your identity in that directory. `rad backup --keep 7` does the same right after each backup.
 
 ## Moving to another machine
 
@@ -427,9 +388,7 @@ rad backup move ~/radicle-move.tar.zst.age
 rad backup restore radicle-move.tar.zst.age      # on the new machine
 ```
 
-`move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine, renaming it to `keys/radicle.retired` and leaving a note beside it saying why. It is not deleted: a move that goes wrong halfway needs a way back.
-
-The reason it retires anything at all: two nodes running the same key sign conflicting refs for the same peer, and the network sees your identity diverge. `--keep-source` skips the retirement and warns you, in those words.
+`move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine by renaming it to `keys/radicle.retired`. `--keep-source` skips that. Never run two nodes with the same key, because they make your history diverge for good.
 
 A move archive also opens in [Grove](https://grove.radicle.tools), even on a phone.
 
@@ -440,7 +399,7 @@ rad backup move --code ~/radicle-move.tar.zst.age
 rad backup move-code        # shows the code again, on this machine
 ```
 
-`--code` encrypts the archive with a random code, so there is no passphrase to make up. When the move finishes, it shows the code as a QR code for Grove to scan, and as letters to type into `rad backup restore`. The code is kept in `keys/move-code.json`, readable only by you. Together with the archive it gives back the identity, so delete both once the other machine runs your node.
+`--code` encrypts the archive with a random code, so there is no passphrase to make up. Scan its QR code with Grove, or type its letters into `rad backup restore`. The code is kept in `keys/move-code.json`. Together with the archive it gives back the identity, so delete both once the other machine runs your node.
 
 ## Paper backups
 
@@ -449,19 +408,17 @@ rad backup paper --output sheet.html      # then open it in a browser and print 
 rad backup paper --words --output sheet.html
 ```
 
-A one-page sheet with your DID, your key's fingerprint, a QR code, and either the key file itself or the 24-word recovery phrase that rebuilds it.
-
-`--words` renders the key as a BIP-39 mnemonic, which survives a bad photocopy and can be typed back by a person who has nothing but the sheet:
+A one-page sheet with your DID, your key's fingerprint, a QR code, and either the key file itself or, with `--words`, the 24-word recovery phrase that rebuilds it:
 
 ```sh
 rad backup restore --words
 ```
 
-The sheet with `--words` on it *is* the key: it is not protected by anything, and anyone holding it is you. Store it the way you store cash. Without `--words` the sheet holds the key file as it is on disk, which is useless to a thief who does not also have your key passphrase, and useless to *you* if you forget it.
+Nothing protects a sheet made with `--words`, so anyone who has it can sign as you. Store it the way you store cash. Without `--words` the sheet holds the key file as it is on disk. If your key has a passphrase, a thief cannot use the sheet without it, and neither can you if you forget it. If your key has none, that sheet needs the same care.
 
 ## Running it on a schedule
 
-One command sets up a systemd user timer, writes the environment it needs, and turns it on:
+One command sets up a systemd user timer and turns it on:
 
 ```sh
 rad backup schedule --output /mnt/backups/radicle --keep 14 \
@@ -476,13 +433,13 @@ rad backup schedule --off           # stop, leaving the unit files in place
 rad backup schedule --every 'Mon,Thu 04:00'   # any systemd calendar expression
 ```
 
-It refuses to enable a timer that cannot work. The timer does not see your shell's PATH, so `schedule` saves the full path of `rad` for it. If it cannot find `rad`, it stops and says so. An unattended run has nobody to type a passphrase at, so a passphrase-encrypted schedule needs `--passphrase-file`. When `--output` is on a disk of its own, mount it before you run `schedule`, because only then does a run fail while the disk is missing. A passphrase exported in your shell does not count, because systemd starts the timer with its own environment. One that you set there does count. `--recipient` and `--plaintext` need no passphrase at all. The timer is `Persistent=true`, so a laptop that was asleep at the appointed hour takes its backup when it wakes.
+Without `--recipient` or `--plaintext`, it needs `--passphrase-file`, because the timer does not see a passphrase exported in your shell. When `--output` is on a disk of its own, mount it before you run `schedule`, because only then does a run fail while the disk is missing. A laptop that was asleep at the appointed hour takes its backup when it wakes.
 
 The timer runs only while you are logged in. On a server, run `loginctl enable-linger` once, so that it also runs when you are not.
 
-It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep a hand edit to a unit, delete the two marker lines at the top of it; the `env` file has no such escape and is rewritten in full by every run. The package ships the same units under `/usr/lib/systemd/user`, disabled, for anyone who would rather wire it up themselves.
+It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep your own edit to a unit, delete the two marker lines at the top of it. `env` is rewritten in full each time you run `schedule`.
 
-`schedule` does not save `RAD_BACKUP_TEMP_DIR`, and a line you add to `env` is lost on its next run. To set it for the timer, run `systemctl --user edit rad-backup.service` and add these lines. The folder must exist, outside `/tmp` and `/var/tmp`. Working files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick.
+`schedule` does not save `RAD_BACKUP_TEMP_DIR`. To set it for the timer, run `systemctl --user edit rad-backup.service` and add these lines. The folder must exist, outside `/tmp` and `/var/tmp`. Working files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick.
 
 ```ini
 [Service]
@@ -498,7 +455,7 @@ Or with cron, if you prefer:
 
 `RAD_BACKUP_MOUNT` stops a run while no disk is mounted there. Leave it out when the folder is not on a disk of its own.
 
-Point either at a destination that does not die with this disk. A second disk or another machine is the obvious answer, but a directory that a sync client already carries off the machine (MEGA, Dropbox, Drive, Syncthing) counts too, even though it shares a filesystem with your home. `doctor` cannot tell those apart, so it warns when the archive is on the same filesystem and leaves the call to you.
+Point either at a destination that does not die with this disk: a second disk, another machine, or a folder that a sync client copies off this one. `doctor` cannot recognise such a folder, so it warns when it shares a filesystem with your home.
 
 ### On NixOS
 
@@ -514,22 +471,11 @@ services.radicle.backup = {
 
 Set exactly one of `recipients`, `passphraseFile` and `plaintext`. By default it backs up the `state` tier daily and keeps 14 archives, and `tier`, `startAt` and `keep` change that. Point `directory` at a folder on the backup disk, not at its mount point, so a missing disk leaves no folder to write into. [docs/nixos.md](docs/nixos.md) has the rest, including how to restore onto such a node.
 
-### Automatic updates
-
-The apt repository is signed and carries an `Origin` of `radicle-tools`, so `unattended-upgrades` can be pointed at it:
-
-```
-// /etc/apt/apt.conf.d/51unattended-upgrades-radicle
-Unattended-Upgrade::Allowed-Origins {
-    "radicle-tools:stable";
-};
-```
-
 ## Configuration
 
 | Variable | Does |
 |---|---|
-| `RAD_HOME` | The Radicle home to work on. Same meaning as everywhere else in Radicle. `--home` overrides it. |
+| `RAD_HOME` | The Radicle home to work on. `--home` overrides it. |
 | `RAD_BACKUP_DIR` | Where archives go when `--output` is not given. |
 | `RAD_BACKUP_PASSPHRASE` | The archive passphrase, so cron is not asked for one. |
 | `RAD_BACKUP_PASSPHRASE_FILE` | The same, read from a file, which keeps it out of the process table. |
@@ -537,8 +483,8 @@ Unattended-Upgrade::Allowed-Origins {
 | `RAD_BACKUP_KEEP` | Keep this many of this identity's archives in the output directory, deleting older ones. |
 | `RAD_BACKUP_IDENTITY_PASSPHRASE_FILE` | The passphrase for the `--identity` key, read from a file. |
 | `RAD_BACKUP_IDENTITY_PASSPHRASE` | The same, in the environment, which anything that can see the process can read. |
-| `RAD_SOCKET` | The control socket to ask about a running node, instead of the home's own. A command that finds a node on it says so by name rather than acting on the home. |
-| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key; `restore --words` reads it as the restored key's new passphrase. `restore` and `--stop-node` need it when the key has a passphrase and there is no terminal to ask at. An empty value counts as not set. |
+| `RAD_SOCKET` | The control socket to ask about a running node, instead of the home's own. |
+| `RAD_PASSPHRASE` | The *key's* passphrase. `paper --words` reads it to decrypt the key. `restore --words` reads it as the restored key's new passphrase. `restore` and `--stop-node` need it when the key has a passphrase and there is no terminal to ask at. An empty value counts as not set. |
 | `RAD` | The `rad` binary to call. |
 | `GIT` | The `git` binary to call. |
 | `NO_COLOR` | A non-empty value turns off colour, as does `--no-color` and a pipe. |
@@ -548,10 +494,10 @@ Unattended-Upgrade::Allowed-Origins {
 
 ## What this tool doesn't do
 
-- **It is not a node backup for a public seed.** `--repos all` will happily archive twelve thousand repositories, and you will be happier with `btrfs send`, ZFS snapshots, or [radicle-seed-prune](https://app.radicle.at/nodes/seed.radicle.at/rad:zxvTkxzouwrYFwycnsctrMT3iM2E) and a filesystem-level tool.
-- **It does not rotate keys.** Radicle has no key rotation to drive. A compromised key needs a new identity and a delegate change.
-- **It does not talk to any service.** No telemetry, no upload, no phone home. Where the archive goes is entirely your business.
-- **It does not make Windows a Radicle machine.** There is a Windows build, and it reads, checks and lists archives properly. What it cannot do is promise that a file it writes is readable only by you, because Windows has no mode bits and this tool carries no Windows API dependency to set an ACL; it says so the first time it writes such a file. Radicle itself is a unix program, so the home a backup describes lives on the Linux or macOS side, WSL included.
+- **It is not a node backup for a public seed.** For thousands of repositories you will be happier with `btrfs send` or ZFS snapshots, and [radicle-seed-prune](https://app.radicle.at/nodes/seed.radicle.at/rad:zxvTkxzouwrYFwycnsctrMT3iM2E).
+- **It does not rotate keys.** A compromised key needs a new identity and a delegate change.
+- **It does not upload anything or send telemetry.** Where the archive goes is entirely your business.
+- **It does not make Windows a Radicle machine.** The Windows build reads, checks and lists archives, but cannot make a file it writes readable only by you.
 
 ## As a library
 
@@ -560,7 +506,12 @@ Unattended-Upgrade::Allowed-Origins {
 radicle-backup = { version = "0.7", default-features = false }
 ```
 
-Without default features it has no command line, no SQLite and no file system access, so it builds for `wasm32-unknown-unknown`. A wasm build needs two things from you. One is a randomness source for `getrandom` 0.4. In a browser, depend on it with its `wasm_js` feature. Elsewhere, register a custom source. The other is a clang that targets wasm32 and an `llvm-ar`, for zstd's C. If the defaults cannot do it, name them in `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. `ARCHIVE-FORMAT.md` is the specification, and [`tests/fixtures`](tests/fixtures/README.md) holds sample archives to test another implementation against.
+Without default features it has no command line, no SQLite and no file system access, so it builds for `wasm32-unknown-unknown`. A wasm build needs two things from you:
+
+- A randomness source for `getrandom` 0.4. In a browser, depend on it with its `wasm_js` feature. Elsewhere, register a custom source.
+- A clang that targets wasm32 and an `llvm-ar`, for zstd's C. If the defaults cannot do it, name them in `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`.
+
+`ARCHIVE-FORMAT.md` is the specification, and [`tests/fixtures`](tests/fixtures/README.md) holds sample archives to test another implementation against.
 
 ## Development
 
@@ -568,11 +519,7 @@ Without default features it has no command line, no SQLite and no file system ac
 just check    # cargo fmt --check, the SECURITY.md audit map, the naming, message, shellcheck and cross-file pin checks, clippy, a non-unix build, the library tested and built for wasm without its `cli` feature, then the tests: what CI runs, in that order
 ```
 
-The integration suite in `tests/` builds a Radicle home from a fixed mnemonic, takes real archives of it, restores them into a second home and compares the two byte for byte. It needs `git`, and `jq` for the leg that runs the shipped `restore.sh`, which is skipped with a note on a machine without one.
-
-Contributions are welcome as pull requests or as Radicle patches. `CONTRIBUTING.md` has the details, `ARCHIVE-FORMAT.md` specifies the format if you want to write another reader, and `SECURITY.md` says what to do about a vulnerability.
-
-[How to audit this](SECURITY.md#how-to-audit-this) names the files that touch a secret and what each one has to convince a reviewer of.
+Contributions are welcome as pull requests or as Radicle patches. `CONTRIBUTING.md` has the details, and `SECURITY.md` says [what to do about a vulnerability](SECURITY.md) and [how to audit this](SECURITY.md#how-to-audit-this).
 
 ## Support
 
