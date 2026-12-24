@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
+## [Unreleased]
+
+### Fixed
+
+- Two backups that write to the same file at the same time no longer mix. The one that finished first could leave the other's unfinished archive there.
+
 ## [0.7.0] - 2026-12-23
 
 ### Upgrading

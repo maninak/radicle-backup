@@ -226,7 +226,7 @@ pub fn run(ctx: &Ctx, args: &Create, purpose: Purpose, seal: Seal<'_>) -> Result
         warnings: Vec::new(),
     };
 
-    let output = destination.open()?;
+    let output = destination.open(term)?;
     let mut writer = Writer::create(output, &encryption, COMPRESSION_LEVEL, seal.work_factor())?;
 
     term.step("archiving the identity");
