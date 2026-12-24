@@ -1,9 +1,7 @@
 //! Where an archive goes, written under a `.partial` name until it is complete.
 
 use std::cell::RefCell;
-use std::ffi::OsStr;
-use std::fs::{File, TryLockError};
-use std::hash::{BuildHasher as _, Hasher as _};
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +11,7 @@ use crate::cmd::Commands;
 use crate::crypt::Encryption;
 use crate::error::{Error, Result};
 use crate::key::Identity;
-use crate::perms::create_private_file;
+use crate::perms::{create_partial, delete_dead_partials, folder_of, partial_path_of, target_of};
 use crate::term::Term;
 
 /// Where the archive goes.
@@ -64,18 +62,8 @@ impl Destination {
                 writing,
                 ..
             } => {
-                delete_dead_partials(term, final_path);
-                // The file is locked before it gets the name that other runs look for, or one
-                // of them could take it for a dead run's and delete it
-                let unlocked_path = partial_path.with_extension("new");
-                let file = create_private_file(&unlocked_path)?;
-                // A disk without locks loses only the cleanup, and the run that finds a
-                // leftover there says so
-                let _ = file.try_lock();
-                std::fs::rename(&unlocked_path, partial_path).map_err(|e| {
-                    let _ = std::fs::remove_file(&unlocked_path);
-                    Error::io(partial_path, e)
-                })?;
+                delete_dead_archives(term, final_path);
+                let file = create_partial(partial_path)?;
                 let handle = file.try_clone().map_err(|e| Error::io(partial_path, e))?;
                 writing.replace(Some(handle));
                 Ok(Box::new(file))
@@ -127,66 +115,22 @@ impl Destination {
     }
 }
 
-/// The folder that holds `path`. A bare file name has an empty parent, which opens nothing, so
-/// it is the current directory.
-fn folder_of(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-}
-
-/// A partial's name, different on every call, because two runs sharing one would put the
-/// unfinished archive of the other in place.
-fn partial_path_of(final_path: &Path) -> PathBuf {
-    let tag = std::hash::RandomState::new().build_hasher().finish() as u32;
-    let mut name = final_path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{tag:08x}.partial"));
-    final_path.with_file_name(name)
-}
-
-/// Whether [`partial_path_of`] makes the name `name` for an archive named `archive`.
-fn is_partial_of(name: &OsStr, archive: &OsStr) -> bool {
-    name.as_encoded_bytes()
-        .strip_prefix(archive.as_encoded_bytes())
-        .and_then(|rest| rest.strip_prefix(b"."))
-        .and_then(|rest| rest.strip_suffix(b".partial"))
-        .is_some_and(|tag| tag.len() == 8 && tag.iter().all(u8::is_ascii_hexdigit))
-}
-
-/// Deletes the partials that killed runs to `final_path` left. One that a live run writes is
-/// locked and stays.
-fn delete_dead_partials(term: &Term, final_path: &Path) {
+/// Deletes the partials that killed runs to `final_path` left.
+fn delete_dead_archives(term: &Term, final_path: &Path) {
     let archive = final_path.file_name().unwrap_or_default();
-    // Version 0.7.0 and older gave every run this one name
+    // Version 0.7.0 and older gave every run to one file this name
     let old_partial = final_path.with_extension("partial");
     let old_name = old_partial.file_name().unwrap_or_default();
-    let entries = std::fs::read_dir(folder_of(final_path));
-    for entry in entries.into_iter().flatten().flatten() {
+    let is_wanted = |entry: &std::fs::DirEntry| {
         let name = entry.file_name();
-        // Opening a fifo would block
-        if !(is_partial_of(&name, archive) || name == old_name)
-            || !entry.file_type().is_ok_and(|kind| kind.is_file())
-        {
-            continue;
-        }
-        let path = entry.path();
-        // Writable, because NFS gives an exclusive lock on no other handle
-        let opened = std::fs::OpenOptions::new().write(true).open(&path);
-        let deleted = match opened.map(|file| file.try_lock()) {
-            Ok(Ok(())) => std::fs::remove_file(&path),
-            Ok(Err(TryLockError::WouldBlock)) => continue,
-            Ok(Err(TryLockError::Error(e))) | Err(e) => Err(e),
-        };
-        // One that is gone was renamed or deleted by another run in the meantime
-        if let Err(e) = deleted
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            term.warn(&format!(
-                "{} is the unfinished archive of another backup, and it could not be deleted: {e}",
-                path.display()
-            ));
-            term.detail("delete the file yourself if no backup is running");
-        }
+        name == old_name || target_of(&name) == Some(archive.as_encoded_bytes())
+    };
+    for (path, e) in delete_dead_partials(folder_of(final_path), is_wanted) {
+        term.warn(&format!(
+            "{} is the unfinished archive of another backup, and it could not be deleted: {e}",
+            path.display()
+        ));
+        term.detail("delete the file yourself if no backup is running");
     }
 }
 

@@ -1,6 +1,9 @@
 //! Owner-only files and directories, on systems that can express it.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
+use std::hash::{BuildHasher as _, Hasher as _};
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
@@ -167,6 +170,79 @@ pub use platform::{create_private_file, is_a_mount, same_device, set_mode};
 /// permissions. The parent must exist already.
 pub use platform::create_private_dir;
 
+/// The folder that holds `path`. A bare file name has an empty parent, which opens nothing, so
+/// it is the current directory.
+pub fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// The name `path` is written under until it is complete, different on every call, because two
+/// runs sharing one would put the unfinished file of the other in place.
+pub fn partial_path_of(path: &Path) -> PathBuf {
+    let tag = std::hash::RandomState::new().build_hasher().finish() as u32;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{tag:08x}.partial"));
+    path.with_file_name(name)
+}
+
+/// The name of the file a partial was to become, or `None` when [`partial_path_of`] does not
+/// make the name `partial`.
+pub fn target_of(partial: &OsStr) -> Option<&[u8]> {
+    let rest = partial.as_encoded_bytes().strip_suffix(b".partial")?;
+    let (rest, tag) = rest.split_at_checked(rest.len().checked_sub(8)?)?;
+    let is_tag = tag.iter().all(|it| matches!(it, b'0'..=b'9' | b'a'..=b'f'));
+    rest.strip_suffix(b".").filter(|_| is_tag)
+}
+
+/// Creates a partial, owner-only. The lock on it is how another run tells that this one still
+/// writes it, so the file stays open until it has its final name.
+pub fn create_partial(partial_path: &Path) -> Result<File> {
+    // The file is locked before it gets the name that other runs look for, or one of them could
+    // take it for a dead run's and delete it
+    let unlocked_path = partial_path.with_extension("new");
+    let file = create_private_file(&unlocked_path)?;
+    // A disk without locks loses only the cleanup, and the run that finds a leftover there
+    // says so
+    let _ = file.try_lock();
+    std::fs::rename(&unlocked_path, partial_path).map_err(|e| {
+        let _ = std::fs::remove_file(&unlocked_path);
+        Error::io(partial_path, e)
+    })?;
+    Ok(file)
+}
+
+/// Deletes the partials in `folder` that killed runs left, among those `is_wanted` accepts, and
+/// returns those it could not delete. One that a live run writes is locked and stays.
+pub fn delete_dead_partials(
+    folder: &Path,
+    is_wanted: impl Fn(&std::fs::DirEntry) -> bool,
+) -> Vec<(PathBuf, std::io::Error)> {
+    let mut undeleted = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        // Opening a fifo would block
+        if !is_wanted(&entry) || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        // Writable, because NFS gives an exclusive lock on no other handle
+        let opened = std::fs::OpenOptions::new().write(true).open(&path);
+        let deleted = match opened.map(|file| file.try_lock()) {
+            Ok(Ok(())) => std::fs::remove_file(&path),
+            Ok(Err(TryLockError::WouldBlock)) => continue,
+            Ok(Err(TryLockError::Error(e))) | Err(e) => Err(e),
+        };
+        // One that is gone was renamed or deleted by another run in the meantime
+        if let Err(e) = deleted
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            undeleted.push((path, e));
+        }
+    }
+    undeleted
+}
+
 /// Puts `bytes` at `path` so the path holds either its old content or all of the new, never a
 /// prefix or nothing.
 ///
@@ -174,22 +250,39 @@ pub use platform::create_private_dir;
 /// on a crash. The content is staged beside the target and renamed over it. The parent is not
 /// fsynced, because a lost rename keeps the old file.
 pub fn write_atomically(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let mut staging_path = path.as_os_str().to_os_string();
-    staging_path.push(".partial");
-    let staging_path = std::path::PathBuf::from(staging_path);
+    // A killed write may have left a copy of a key
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+    let is_wanted = |it: &std::fs::DirEntry| target_of(&it.file_name()) == Some(name);
+    for (left, e) in delete_dead_partials(folder_of(path), is_wanted) {
+        crate::term::warn_without_a_term(&format!(
+            "{} is the unfinished file of another run, and it could not be deleted: {e}. Delete \
+             it yourself if no backup or restore is running",
+            left.display()
+        ));
+    }
+    // Version 0.7.0 and older staged under this name with no lock, so nothing proves it dead
+    let mut old_path = path.as_os_str().to_os_string();
+    old_path.push(".partial");
+    let old_path = PathBuf::from(old_path);
+    if mode == MODE_SECRET && old_path.symlink_metadata().is_ok_and(|it| it.is_file()) {
+        crate::term::warn_without_a_term(&format!(
+            "{} looks like a file an older version left when it was stopped, and may hold a \
+             secret such as your key. Delete it yourself if no backup or restore is running",
+            old_path.display()
+        ));
+    }
+    let staging_path = partial_path_of(path);
 
     let staged = (|| -> Result<()> {
         use std::io::Write as _;
 
-        // Owner-only from its first byte, so key material is never readable under a
-        // predictable name
-        let mut file = create_private_file(&staging_path)?;
+        // Owner-only from its first byte, so nobody else can read key material in it
+        let mut file = create_partial(&staging_path)?;
         file.write_all(bytes)
             .map_err(|e| Error::io(&staging_path, e))?;
         // Synced before the rename, because a rename is atomic against a crash only over
         // content already on disk
         file.sync_all().map_err(|e| Error::io(&staging_path, e))?;
-        drop(file);
         set_mode(&staging_path, mode)?;
         std::fs::rename(&staging_path, path).map_err(|e| Error::io(&staging_path, e))
     })();
@@ -233,11 +326,10 @@ pub(crate) mod tests {
     fn a_replacement_that_cannot_even_be_staged_leaves_the_original_alone() {
         // Owner-only, like every fixture that writes a file named after a key
         let scratch = crate::key::tests::TestScratch::create("perms-keeps-the-original");
-        let path = scratch.path_of("radicle");
+        // A name this long is allowed and the longer staging name is not, so the replacement
+        // fails at its first step
+        let path = scratch.path_of(&"r".repeat(250));
         std::fs::write(&path, b"the identity already here").expect("a file worth protecting");
-        // The staging name is occupied, so the replacement fails at its first step
-        std::fs::create_dir(scratch.path_of("radicle.partial"))
-            .expect("the staging name is occupied");
 
         assert!(write_atomically(&path, b"the identity being restored", MODE_SECRET).is_err());
 
@@ -259,10 +351,57 @@ pub(crate) mod tests {
             std::fs::read(&path).expect("the new content is readable"),
             b"the identity being restored"
         );
-        assert!(
-            !scratch.path_of("radicle.partial").exists(),
+        let left = std::fs::read_dir(folder_of(&path)).expect("the folder is readable");
+        assert_eq!(
+            left.count(),
+            1,
             "the staging name must not survive a successful write"
         );
+    }
+
+    // Windows lets nobody read a locked file, and this reads what the other thread just wrote
+    #[cfg(unix)]
+    #[test]
+    fn two_runs_writing_one_file_each_put_a_whole_one_there() {
+        let scratch = crate::key::tests::TestScratch::create("perms-two-writers");
+        let path = scratch.path_of("radicle");
+        let write = |byte: u8| {
+            for _ in 0..50 {
+                write_atomically(&path, &[byte; 100_000], MODE_SECRET).expect("the write succeeds");
+                let there = std::fs::read(&path).expect("a file is always there");
+                assert!(there.len() == 100_000 && there.iter().all(|it| *it == there[0]));
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| write(b'a'));
+            scope.spawn(|| write(b'b'));
+        });
+        let left = std::fs::read_dir(path.parent().expect("it has a folder"))
+            .expect("the folder is readable")
+            .count();
+        assert_eq!(left, 1, "a staging file is left");
+    }
+
+    #[test]
+    fn the_next_write_deletes_what_a_killed_one_left_and_nothing_else() {
+        let scratch = crate::key::tests::TestScratch::create("perms-killed-write");
+        let path = scratch.path_of("radicle");
+        let dead = scratch.path_of("radicle.01234567.partial");
+        let live = scratch.path_of("radicle.89abcdef.partial");
+        let of_another = scratch.path_of("radicle.pub.01234567.partial");
+        let of_nobody = scratch.path_of("radicle.partial");
+        for path in [&dead, &live, &of_another, &of_nobody] {
+            std::fs::write(path, b"half").expect("the scratch directory is writable");
+        }
+        let writer = std::fs::File::open(&live).expect("it opens");
+        writer.try_lock().expect("nothing else locks it");
+
+        write_atomically(&path, b"whole", MODE_SECRET).expect("the write succeeds");
+
+        assert!(!dead.exists(), "the leftover is still there");
+        for path in [&live, &of_another, &of_nobody] {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
     }
 
     /// Pins the mode values themselves, because a test comparing a mode read back with the

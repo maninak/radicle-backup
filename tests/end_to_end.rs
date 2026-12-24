@@ -3777,8 +3777,8 @@ fn a_move_that_stops_before_the_retire_leaves_no_archive_and_no_code() {
         "a declined move kept a code"
     );
 
-    std::fs::create_dir(keys.join("move-code.json.partial"))
-        .expect("the staging name is occupiable");
+    // Neither move can put its code here, or read or clear what is there
+    std::fs::create_dir(keys.join("move-code.json")).expect("the code's name is occupiable");
     let ran = fixture.run(
         &["move", "--code", "--yes", &archive.to_string_lossy()],
         &fixture.home(),
@@ -3789,10 +3789,8 @@ fn a_move_that_stops_before_the_retire_leaves_no_archive_and_no_code() {
         "{}",
         stderr(&ran)
     );
-    std::fs::remove_dir(keys.join("move-code.json.partial")).expect("the directory is removable");
 
     // A kept code this move can neither read nor clear could later show for the wrong archive
-    std::fs::create_dir(keys.join("move-code.json")).expect("the code's name is occupiable");
     let ran = fixture.run(
         &["move", "--yes", &archive.to_string_lossy()],
         &fixture.home(),
