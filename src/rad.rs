@@ -53,10 +53,17 @@ impl Listing {
 /// candidates included, takes the newest one that is no repeat.
 const NOTICES_A_REPLAY_SINCE: (u32, u32) = (1, 8);
 
-/// Whether the rad that printed `said` can be trusted to have fetched the user's newest signed
-/// refs. `None` when its version cannot be read.
+/// Whether the `rad` or `radicle-node` that printed `said` can be trusted to have fetched the
+/// user's newest signed refs. `None` when its version cannot be read.
 pub fn notices_a_replay(said: &str) -> Option<bool> {
     Some(parse_version(said)? >= NOTICES_A_REPLAY_SINCE)
+}
+
+/// The version string of the `radicle-node` on PATH, which `rad node start` runs and which does
+/// the fetching.
+pub fn node_version() -> Result<String> {
+    let printed = Tool::on_path("radicle-node").output(&["--version"])?;
+    Ok(printed.trim().to_string())
 }
 
 /// A policy, as the `rad` command that puts it back.

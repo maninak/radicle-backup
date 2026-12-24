@@ -2937,7 +2937,7 @@ fn report_how_to_check(
     settled.retain(|rid| !restored.unkept.contains(*rid));
     const README: &str = "see \"Checking a repository yourself\" in the README";
     if !unanswered.is_empty() {
-        let first = match (fetched.get_rad, &fetched.stopped) {
+        let first = match (&fetched.get_rad, &fetched.stopped) {
             (Some(get_rad), _) => format!("{get_rad} and "),
             (None, Some(why)) => {
                 term.detail(&format!("the comparison stopped early: {why}"));

@@ -82,8 +82,8 @@ pub struct Fetched {
     unasked: BTreeMap<String, BTreeSet<String>>,
     /// Repositories no node was asked about, because the config names none that may hear of them
     withheld: BTreeSet<String>,
-    /// What the user has to do about `rad` before nodes can be asked, when that is why none was
-    pub get_rad: Option<&'static str>,
+    /// What the user has to do before nodes can be asked, when that is why none was
+    pub get_rad: Option<String>,
     /// The key's passphrase when the user typed it, so that the rest of the run need not ask
     pub passphrase: Option<Zeroizing<String>>,
 }
@@ -183,7 +183,7 @@ pub fn fetch(
             crate::exec::rad_missing(crate::exec::rad_override_from_env().as_deref())
         ));
         return Ok(Fetched {
-            get_rad: Some("install rad 1.8.0 or newer"),
+            get_rad: Some("install rad 1.8.0 or newer".to_string()),
             ..Fetched::default()
         });
     }
@@ -210,14 +210,38 @@ pub fn fetch(
     if asked.is_empty() {
         return Ok(fetched);
     }
-    // Before the passphrase, because a rad that a replay fools has nothing to use it for
-    let said_version = Rad::new(home.path()).version().unwrap_or_default();
-    if let Some(warning) = version_warning(&said_version) {
+    // Before the passphrase, because a program too old to compare has nothing to use it for
+    let programs = [
+        (
+            "rad",
+            Rad::new(home.path()).version(),
+            "update rad to 1.8.0 or newer",
+        ),
+        (
+            "radicle-node",
+            rad::node_version(),
+            "put radicle-node 1.8.0 or newer first on your PATH",
+        ),
+    ];
+    let too_old: Vec<(String, &str)> = programs
+        .into_iter()
+        .filter_map(|(program, said, remedy)| {
+            let warning = version_warning(program, &said.unwrap_or_default())?;
+            Some((warning, remedy))
+        })
+        .collect();
+    if !too_old.is_empty() {
         ctx.term.warn("nothing was compared with the network");
-        ctx.term.detail(&warning);
-        ctx.term
-            .detail("update rad to 1.8.0 or newer, then run this restore again with --force");
-        fetched.get_rad = Some("update rad to 1.8.0 or newer");
+        let mut remedies = Vec::new();
+        for (warning, remedy) in &too_old {
+            ctx.term.detail(warning);
+            remedies.push(*remedy);
+        }
+        let get_rad = remedies.join(" and ");
+        ctx.term.detail(&format!(
+            "{get_rad}, then run this restore again with --force"
+        ));
+        fetched.get_rad = Some(get_rad);
         return Ok(fetched);
     }
     nodes.retain(|node| asked.iter().any(|repo| repo.is_visible_to(&node.node_id)));
@@ -253,14 +277,14 @@ pub fn fetch(
     Ok(session.fetched)
 }
 
-/// Why the rad that printed `said_version` is not used to compare, or `None` when it can be.
-fn version_warning(said_version: &str) -> Option<String> {
+/// Why the `program` that printed `said_version` is not used to compare, or `None` when it can be.
+fn version_warning(program: &str, said_version: &str) -> Option<String> {
     let who = match rad::notices_a_replay(said_version) {
         Some(true) => return None,
         Some(false) => format!("{said_version} cannot tell"),
-        None => {
-            "the version of `rad` could not be read, and one before 1.8.0 cannot tell".to_string()
-        }
+        None => format!(
+            "the version of `{program}` could not be read, and one before 1.8.0 cannot tell"
+        ),
     };
     Some(format!(
         "{who} when a node hands over an old copy of your work as the newest"

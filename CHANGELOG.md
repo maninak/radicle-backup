@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Two backups that write to the same file at the same time no longer mix. The one that finished first could leave the other's unfinished archive there.
+- `restore` also checks the version of `radicle-node`. With one older than 1.8.0 it does not compare your repositories with the network, and exits `3`.
 
 ## [0.7.0] - 2026-12-23
 

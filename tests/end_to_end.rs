@@ -602,6 +602,14 @@ esac
         std::fs::write(&rad, script).expect("the stub is writable");
         std::fs::set_permissions(&rad, std::fs::Permissions::from_mode(0o755))
             .expect("the stub is executable");
+        let node = bin.join("radicle-node");
+        let script = format!(
+            "#!/bin/sh\ncat '{}' 2>/dev/null || echo 'radicle-node 1.10.3'\n",
+            fixture.path("node-version").display()
+        );
+        std::fs::write(&node, script).expect("the stub is writable");
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub is executable");
 
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (up, socket) = (fixture.path("up"), fixture.path("s"));
@@ -668,10 +676,18 @@ esac
             .command(&["restore", "--yes", &archive.to_string_lossy()], home);
         command
             .env("RAD", self.fixture.path("bin/rad"))
+            .env("PATH", self.path_with_stubs_from_env())
             .env("RAD_SOCKET", self.fixture.path("s"))
             // rad obeys it through a pipe, and nobody can read its coloured answers
             .env("CLICOLOR_FORCE", "1");
         command
+    }
+
+    fn path_with_stubs_from_env(&self) -> std::ffi::OsString {
+        let path = std::env::var_os("PATH").expect("the tests find `git` on it");
+        let mut entries = vec![self.fixture.path("bin")];
+        entries.extend(std::env::split_paths(&path));
+        std::env::join_paths(entries).expect("no entry holds a separator")
     }
 
     /// Starts the stub's node, and returns a backup of the fixture's home that will stop it.
@@ -1687,6 +1703,20 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
             "{said}"
         );
         assert!(!said.contains("no answer"), "{said}");
+        assert!(!fixture.path("told").exists(), "a node was asked: {said}");
+    }
+
+    // `rad` starts whichever `radicle-node` is on PATH, and that one does the fetching
+    std::fs::remove_file(fixture.path("version")).expect("it is removable");
+    for said_version in ["radicle-node 1.7.1 (8a2c3c9e4)", "radicle-node pre-release"] {
+        std::fs::write(fixture.path("node-version"), said_version).expect("it is writable");
+        let home = fixture.path(&said_version.replace(' ', "-"));
+        let ran = network.restore(&archive, &home);
+
+        let said = stderr(&ran);
+        assert_eq!(signed_head(&home), archived, "{said}");
+        assert_checks_failed(&ran, "a restore with a node that cannot compare");
+        assert!(said.contains("radicle-node 1.8.0 or newer"), "{said}");
         assert!(!fixture.path("told").exists(), "a node was asked: {said}");
     }
 
