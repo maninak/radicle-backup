@@ -26,7 +26,7 @@ rad backup move <output-path>   # move everything to a new computer
 
 ## Install
 
-Put `rad-backup` on your `PATH` and `rad backup` works too. It also needs `git` and `rad` on `PATH`. Without `rad`, a backup may leave out private repositories, and `restore` can neither compare anything with the network nor rebuild the lists of issues and patches.
+Put `rad-backup` on your `PATH` and `rad backup` works too. It also needs `git` and `rad` on `PATH`, and `radicle-node` for `restore` to compare with the network. Without `rad`, a backup may leave out private repositories, and `restore` can neither compare anything with the network nor rebuild the lists of issues and patches.
 
 <details>
 <summary><b>Debian, Ubuntu and derivatives</b></summary>

@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Two backups that write to the same file at the same time no longer mix. The one that finished first could leave the other's unfinished archive there.
 - `backup` to a folder now deletes the unfinished archives that killed backups of the same identity left there more than 12 hours earlier. They used to stay and take up space. It leaves those that version 0.7.0 and older wrote, so delete these `.partial` files yourself when no backup is running.
 - Two runs that write the same file in your home at the same time, such as the key or `config.json`, no longer leave it cut short.
-- `restore` also checks the version of `radicle-node`. With one older than 1.8.0 it does not compare your repositories with the network, and exits `3`.
+- `restore` also checks the version of `radicle-node`. With one older than 1.8.0 it does not compare your repositories with the network, and exits `3`. When `rad` or `radicle-node` was built without a version number, it now tells you to install a release build.
 
 ## [0.7.0] - 2026-12-23
 

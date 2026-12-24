@@ -1689,7 +1689,15 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
     fixture.advance();
     network.seed("z6MkA");
 
-    for said_version in ["rad 1.7.1 (8a2c3c9e4)", "rad pre-release"] {
+    // A build made without git tags gives its commit, or `unknown`, as the version
+    for (said_version, remedy) in [
+        ("rad 1.7.1 (8a2c3c9e4)", "update rad to 1.8.0 or newer"),
+        (
+            "rad 8a2c3c9e4 (8a2c3c9e4)",
+            "install a release build of rad",
+        ),
+        ("rad unknown (unknown)", "install a release build of rad"),
+    ] {
         std::fs::write(fixture.path("version"), said_version).expect("it is writable");
         let home = fixture.path(&said_version.replace(' ', "-"));
         let ran = network.restore(&archive, &home);
@@ -1697,7 +1705,12 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
         let said = stderr(&ran);
         assert_eq!(signed_head(&home), archived, "{said}");
         assert_checks_failed(&ran, "a restore with a rad that cannot compare");
-        assert!(said.contains("1.8.0"), "{said}");
+        assert!(said.contains(remedy), "{said}");
+        assert_eq!(
+            said.contains("1.8.0 or newer"),
+            remedy.contains("1.8.0 or newer"),
+            "{said}"
+        );
         assert!(
             said.contains("1 repository could not be compared with the network"),
             "{said}"
@@ -1708,7 +1721,16 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
 
     // `rad` starts whichever `radicle-node` is on PATH, and that one does the fetching
     std::fs::remove_file(fixture.path("version")).expect("it is removable");
-    for said_version in ["radicle-node 1.7.1 (8a2c3c9e4)", "radicle-node pre-release"] {
+    for (said_version, remedy) in [
+        (
+            "radicle-node 1.7.1 (8a2c3c9e4)",
+            "put radicle-node 1.8.0 or newer first on your PATH",
+        ),
+        (
+            "radicle-node unknown (unknown)",
+            "install a release build of radicle-node",
+        ),
+    ] {
         std::fs::write(fixture.path("node-version"), said_version).expect("it is writable");
         let home = fixture.path(&said_version.replace(' ', "-"));
         let ran = network.restore(&archive, &home);
@@ -1716,7 +1738,12 @@ fn a_rad_that_a_replay_fools_compares_nothing() {
         let said = stderr(&ran);
         assert_eq!(signed_head(&home), archived, "{said}");
         assert_checks_failed(&ran, "a restore with a node that cannot compare");
-        assert!(said.contains("radicle-node 1.8.0 or newer"), "{said}");
+        assert!(said.contains(remedy), "{said}");
+        assert_eq!(
+            said.contains("1.8.0 or newer"),
+            remedy.contains("1.8.0 or newer"),
+            "{said}"
+        );
         assert!(!fixture.path("told").exists(), "a node was asked: {said}");
     }
 

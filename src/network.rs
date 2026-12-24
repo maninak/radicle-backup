@@ -216,18 +216,24 @@ pub fn fetch(
             "rad",
             Rad::new(home.path()).version(),
             "update rad to 1.8.0 or newer",
+            "install a release build of rad",
         ),
         (
             "radicle-node",
             rad::node_version(),
             "put radicle-node 1.8.0 or newer first on your PATH",
+            "install a release build of radicle-node",
         ),
     ];
     let too_old: Vec<(String, &str)> = programs
         .into_iter()
-        .filter_map(|(program, said, remedy)| {
-            let warning = version_warning(program, &said.unwrap_or_default())?;
-            Some((warning, remedy))
+        .filter_map(|(program, said, newer, release_build)| {
+            let said = said.unwrap_or_default();
+            let warning = version_warning(program, &said)?;
+            // A build made without git tags gives a commit or `unknown` as its version, however
+            // new it is. One that says nothing is missing or broken.
+            let has_no_version = !said.is_empty() && rad::notices_a_replay(&said).is_none();
+            Some((warning, if has_no_version { release_build } else { newer }))
         })
         .collect();
     if !too_old.is_empty() {
