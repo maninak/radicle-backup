@@ -179,7 +179,7 @@ The two private repositories were saved. The two public ones are on other nodes,
 | `3` | It ran, but found something you should look at. The output says what. |
 | `4` | It refused because going on was unsafe. Nothing was written. |
 
-Script against `rad-backup` itself. For example, `rad-backup diff || rad-backup` takes a backup only when something changed. `rad backup` turns every code other than `0` into `1` and adds a line of its own, `✗ Error: rad-backup exited with an error.` That line only means the code was not `0`.
+Script against `rad-backup` itself. For example, `rad-backup diff || rad-backup` takes a backup only when something changed. Before Radicle 1.11, `rad backup` turns every code other than `0` into `1` and adds a line of its own, `✗ Error: rad-backup exited with an error.` That line only means the code was not `0`. From 1.11 on, `rad backup` exits with the same code as `rad-backup`.
 
 ## What gets backed up
 
