@@ -428,7 +428,7 @@ pub struct Prune {
 #[derive(Parser, Debug, Clone)]
 pub struct Schedule {
     /// How often to create an archive: `daily`, `weekly`, `hourly`, or a systemd calendar
-    /// expression such as `Mon,Thu 04:00`.
+    /// expression such as `Mon,Thu 04:00`. Only systemd uses it.
     #[arg(long, value_name = "WHEN", default_value = "daily")]
     pub every: String,
 

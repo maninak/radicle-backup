@@ -206,7 +206,7 @@ impl Term {
 
     /// What fixes the finding above, in the colour of a command when it is one.
     pub fn remedy(&self, mark: Mark, fix: &str) {
-        let is_command = ["rad ", "RAD_HOME=", "journalctl "]
+        let is_command = ["rad ", "RAD_HOME=", "$was=$env:RAD_HOME;", "journalctl "]
             .iter()
             .any(|program| fix.starts_with(program));
         let fix = visible_lines(fix);
@@ -515,6 +515,19 @@ pub fn shell_word(text: &str) -> String {
     match is_bare {
         true => text.to_string(),
         false => shell_quoted(text),
+    }
+}
+
+/// `command` as a user types it to have `rad` work on `home`.
+///
+/// Windows gets it for PowerShell, the shell its terminal opens. PowerShell cannot set a variable
+/// for one command, so the line puts back what was there. Left set, it would send the next restore
+/// to this home.
+pub fn with_rad_home(home: &std::path::Path, command: &str) -> String {
+    let home = shell_quoted(&home.display().to_string());
+    match cfg!(windows) {
+        true => format!("$was=$env:RAD_HOME; $env:RAD_HOME={home}; {command}; $env:RAD_HOME=$was"),
+        false => format!("RAD_HOME={home} {command}"),
     }
 }
 

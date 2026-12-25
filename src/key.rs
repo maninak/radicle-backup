@@ -350,10 +350,11 @@ pub(crate) mod tests {
 
         /// A scratch short enough to bind a unix socket under.
         ///
-        /// `sun_path` holds 104 bytes on macOS and 108 on Linux, and the ordinary scratch
+        /// `sun_path` holds 104 bytes on macOS and 108 on Linux and Windows, and the ordinary scratch
         /// leaves too little of that for `node/control.sock`, so `connect` refuses the path
         /// unread. The parent is the scratch here, and `name` should be a single word.
-        #[cfg(unix)]
+        // Any system with a node, which `nonunix.sh` has to be able to switch off
+        #[cfg(not(all(not(unix), not(windows))))]
         pub(crate) fn create_short(name: &str) -> Self {
             let parent = std::env::temp_dir().join(format!("rb-{name}-{}", std::process::id()));
             crate::perms::create_private_dir(&parent)

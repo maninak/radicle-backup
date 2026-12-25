@@ -65,14 +65,8 @@ fn clear(folder: &Path) {
 }
 
 /// Whether a node answers on a control socket.
-#[cfg(unix)]
 fn answers(socket: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(socket).is_ok()
-}
-
-#[cfg(not(unix))]
-fn answers(_socket: &Path) -> bool {
-    false
+    crate::home::call(socket).is_ok()
 }
 
 /// Whether a node answers in a working folder. `RAD_SOCKET` is not read, because it was set

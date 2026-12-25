@@ -2134,7 +2134,7 @@ mod tests {
             for check in checks {
                 let remedy = check.remedy.expect("it has one");
                 assert!(remedy.contains("restore asked for"), "{remedy}");
-                assert!(remedy.contains(&commands.rad("")), "{remedy}");
+                assert!(remedy.contains("/other home"), "{remedy}");
             }
         }
     }

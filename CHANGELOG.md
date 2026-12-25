@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). The archive format has its own version, tracked in `ARCHIVE-FORMAT.md`.
 
+## [Unreleased]
+
+### Changed
+
+- On Windows, `schedule` now prints a PowerShell line that has the Task Scheduler take a backup every day. It used to print a line for cron, which Windows does not have.
+
+### Fixed
+
+- On Windows, every command now sees whether your node is running, and refuses, stops it or warns as on Linux. It used to take every node for stopped, so a restore could write into a home that a running node was writing into too.
+- On Windows, `rad-backup` now finds your Radicle home in your user folder, as `rad` does. It used to stop and ask for `RAD_HOME` or `--home` when `HOME` was not set.
+- On Windows, the commands it prints for a home you chose now work in PowerShell. They used to work only in a unix shell.
+
+### Security
+
+- On Windows, only your account and administrators can now open the keys, archives and working files it writes. They used to get the rights of the folder they were in, with a warning.
+
 ## [0.7.0] - 2026-12-23
 
 ### Upgrading

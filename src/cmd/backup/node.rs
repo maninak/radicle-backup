@@ -76,12 +76,10 @@ impl NodeGuard<'_> {
             if let Some(why) = why {
                 self.ctx.term.quote("rad", &why);
             }
-            let home = self.ctx.home.path().display().to_string();
             self.ctx.term.detail("to start it, run:");
-            self.ctx.term.command(&format!(
-                "RAD_HOME={} rad node start",
-                term::shell_quoted(&home)
-            ));
+            self.ctx
+                .term
+                .command(&term::with_rad_home(self.ctx.home.path(), "rad node start"));
         }
     }
 }

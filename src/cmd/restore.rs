@@ -20,7 +20,7 @@ use crate::network::{self, Copy, Fetched, Place, Question, Standing};
 use crate::perms::{copy_doc, copy_secret, set_dir_owner_only};
 use crate::rad::{Cached, PolicyCommand, Rad};
 use crate::state;
-use crate::term::{self, Mark, shell_quoted};
+use crate::term::{self, Mark, with_rad_home};
 use zeroize::Zeroizing;
 
 /// Asks whether to restore through a link at one of the home's own directories, and returns
@@ -397,9 +397,9 @@ fn refuse_a_leftover_node(ctx: &Ctx, parent: &Path) -> Result<()> {
                         home.path().display()
                     ),
                     format!(
-                        "if that restore is no longer running, stop its node with `RAD_HOME={} \
-                         rad node stop`, then restore again",
-                        shell_quoted(&home.path().display().to_string())
+                        "if that restore is no longer running, stop its node with `{}`, then \
+                         restore again",
+                        with_rad_home(home.path(), "rad node stop")
                     ),
                 ));
             }
@@ -560,7 +560,7 @@ fn keep_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<()> {
     let existing = ctx.home.secret_key();
     // The mode of a file behind a link is up to whoever put the link there
     if !existing.is_symlink()
-        && let Err(e) = crate::perms::set_mode(&existing, crate::perms::MODE_SECRET)
+        && let Err(e) = crate::perms::set_file_owner_only(&existing)
     {
         ctx.term.warn(&format!(
             "the key could not be made readable by you alone: {e}"
@@ -1034,13 +1034,13 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
     if restored.is_empty() {
         return;
     }
-    let home = format!(
-        "RAD_HOME={}",
-        shell_quoted(&ctx.home.path().display().to_string())
-    );
-    let migrate = format!("run `{home} rad cob migrate`");
-    let recache =
-        |kind: Cached, rid: &str| format!("`{home} rad {} cache --repo {rid}`", kind.subcommand());
+    let here = |command: &str| with_rad_home(ctx.home.path(), command);
+    let auth = here("rad auth");
+    let migrate = format!("run `{}`", here("rad cob migrate"));
+    let recache = |kind: Cached, rid: &str| {
+        let command = format!("rad {} cache --repo {rid}", kind.subcommand());
+        format!("`{}`", here(&command))
+    };
     let manual = &format!(
         "{migrate}, then {} and {} for each repository",
         recache(Cached::Issues, "<rid>"),
@@ -1114,14 +1114,14 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
                 how_to_install_the_archives_key(ctx)
             ));
             ctx.term.detail(&format!(
-                "if you do, start an ssh-agent if none runs, then run `{home} rad auth` before you \
+                "if you do, start an ssh-agent if none runs, then run `{auth}` before you \
                  retry"
             ));
         } else if is_key_locked {
             ctx.term.detail(
                 "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none runs",
             );
-            ctx.term.detail(&format!("then run `{home} rad auth`"));
+            ctx.term.detail(&format!("then run `{auth}`"));
         }
         for line in &failed {
             ctx.term.detail(line);

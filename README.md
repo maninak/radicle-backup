@@ -74,6 +74,27 @@ radicle-backup/packaging/release/verify.sh <the directory you downloaded into>
 </details>
 
 <details>
+<summary><b>Windows</b></summary>
+
+Install it on the side where your Radicle CLI is. A backup on the other side finds another Radicle home, and cannot see that your node is running.
+
+If your Radicle CLI is in WSL, open WSL and install `rad-backup` there the way you would on Linux. To keep the archives on a Windows disk, write them there with `rad backup --output /mnt/c/Users/<your name>/Backups`. A [schedule](#running-it-on-a-schedule) there runs only while WSL does, and catches up the next time you open it.
+
+If you built the Radicle CLI for Windows itself, run this in PowerShell. It puts `rad-backup.exe` beside `rad.exe`, which is on your `PATH` already:
+
+```powershell
+Invoke-WebRequest https://github.com/maninak/radicle-backup/releases/latest/download/rad-backup-x86_64-pc-windows-msvc.zip -UseBasicParsing -OutFile rad-backup.zip
+Expand-Archive rad-backup.zip . -Force
+Copy-Item rad-backup-x86_64-pc-windows-msvc\rad-backup.exe (Split-Path (Get-Command rad).Source)
+```
+
+The commands are the same as on Linux, except that [`schedule`](#running-it-on-a-schedule) prints a line for you to paste. In PowerShell before 7.4, use `--output` and not `--stdout`, because `>` and `|` damage the archive there.
+
+A key, an archive and the working files can be opened only by your account and by administrators. A USB stick with FAT or exFAT cannot keep a file to one account, and on a network share the file gets the rights of its folder. The run warns you about an archive it writes there, and refuses to put your Radicle home or its working files there.
+
+</details>
+
+<details>
 <summary><b>From source</b></summary>
 
 ```sh
@@ -489,6 +510,8 @@ It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings t
 Environment="RAD_BACKUP_TEMP_DIR=<folder>"
 ```
 
+On Windows, `schedule` creates nothing. Give it `--output` and `--passphrase-file` or `--recipient`, and it prints a PowerShell line that has the Task Scheduler take a backup every day at 3:00. Paste that line into PowerShell. The task runs while you are signed in.
+
 Or with cron, if you prefer:
 
 ```sh
@@ -551,7 +574,6 @@ Unattended-Upgrade::Allowed-Origins {
 - **It is not a node backup for a public seed.** `--repos all` will happily archive twelve thousand repositories, and you will be happier with `btrfs send`, ZFS snapshots, or [radicle-seed-prune](https://app.radicle.at/nodes/seed.radicle.at/rad:zxvTkxzouwrYFwycnsctrMT3iM2E) and a filesystem-level tool.
 - **It does not rotate keys.** Radicle has no key rotation to drive. A compromised key needs a new identity and a delegate change.
 - **It does not talk to any service.** No telemetry, no upload, no phone home. Where the archive goes is entirely your business.
-- **It does not make Windows a Radicle machine.** There is a Windows build, and it reads, checks and lists archives properly. What it cannot do is promise that a file it writes is readable only by you, because Windows has no mode bits and this tool carries no Windows API dependency to set an ACL; it says so the first time it writes such a file. Radicle itself is a unix program, so the home a backup describes lives on the Linux or macOS side, WSL included.
 
 ## As a library
 

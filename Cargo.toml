@@ -36,6 +36,7 @@ cli = [
     "dep:qrcode",
     "dep:rpassword",
     "dep:rusqlite",
+    "dep:uds_windows",
 ]
 
 [dependencies]
@@ -65,6 +66,11 @@ tar = "0.4.46"
 thiserror = "2.0.21"
 zeroize = "1.9.0"
 zstd = "0.14.3"
+
+# The standard library connects to a unix socket only on unix. The Radicle node listens through
+# this same crate on Windows.
+[target.'cfg(windows)'.dependencies]
+uds_windows = { version = "1.2.1", optional = true }
 
 # `move` encrypts at a pinned scrypt work factor of 18, which unoptimized scrypt takes about a
 # minute over. Optimizing these crates alone keeps a debug move, and so the test suite, to

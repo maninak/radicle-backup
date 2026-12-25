@@ -236,13 +236,13 @@ fn base_from_env() -> Result<PathBuf> {
     Ok(match std::env::var_os("XDG_STATE_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => {
-            let home = std::env::var_os("HOME").ok_or_else(|| {
+            let user_folder = crate::home::user_folder_from_env().ok_or_else(|| {
                 Error::refused(
                     "cannot tell where to keep this tool's state",
                     "set XDG_STATE_HOME or HOME",
                 )
             })?;
-            PathBuf::from(home).join(".local").join("state")
+            user_folder.join(".local").join("state")
         }
     })
 }

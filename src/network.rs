@@ -18,7 +18,7 @@ use crate::git::{self, Git};
 use crate::home::Home;
 use crate::key::SecretKey;
 use crate::manifest::RepoRecord;
-use crate::perms::{copy_doc, copy_secret, create_private_dir};
+use crate::perms::{copy_doc, copy_secret, create_private_dir, once_closed};
 use crate::rad::{self, Rad};
 use crate::term;
 use serde_json::{Value, json};
@@ -433,10 +433,6 @@ impl<'a> Running<'a> {
     }
 
     fn wait_until(&self, wanted: impl Fn(&crate::home::NodeState) -> bool) -> bool {
-        // Without a control socket to poll, the wait could only time out
-        if cfg!(not(unix)) {
-            return true;
-        }
         let deadline = Instant::now() + NODE_START_TIMEOUT;
         loop {
             if wanted(&self.home.probe_node_state()) {
@@ -745,7 +741,7 @@ impl<'a> Session<'a> {
         if !self.home.probe_node_state().is_stopped() {
             return self.still_running();
         }
-        if let Err(e) = std::fs::rename(self.home.storage(), &to) {
+        if let Err(e) = once_closed(|| std::fs::rename(self.home.storage(), &to)) {
             return self.stuck(format!(
                 "what it handed over could not be kept for the comparison: {e}"
             ));
@@ -765,7 +761,7 @@ impl<'a> Session<'a> {
         if !self.home.probe_node_state().is_stopped() {
             return self.still_running();
         }
-        match std::fs::remove_dir_all(self.home.path()) {
+        match once_closed(|| std::fs::remove_dir_all(self.home.path())) {
             Ok(()) => contact,
             Err(e) => self.stuck(Error::io(self.home.path(), e).one_line()),
         }

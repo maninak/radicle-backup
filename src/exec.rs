@@ -4,9 +4,11 @@
 // every archive to one `rad` version. Revisit if heartwood publishes a stable archive API.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
 use crate::home::Home;
@@ -42,6 +44,8 @@ pub struct Tool {
     key_passphrase: Option<zeroize::Zeroizing<String>>,
     /// Whether `--verbose` shows what the program prints
     is_overheard: bool,
+    /// Whether the program starts another one and leaves it running, as `rad node start` does
+    is_leaving_one_running: bool,
 }
 
 /// The result of a yes-or-no probe.
@@ -77,8 +81,58 @@ fn leave_the_group(command: &mut Command) {
     std::os::unix::process::CommandExt::process_group(command, 0);
 }
 
-#[cfg(not(unix))]
+/// Gives the program a console of its own with no window, because Windows ends every program of a
+/// console when its window closes.
+#[cfg(windows)]
+fn leave_the_group(command: &mut Command) {
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+    );
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn leave_the_group(_command: &mut Command) {}
+
+/// Runs a program that leaves another one running, and returns what it printed.
+///
+/// On Windows the one left running holds every pipe the first one had, so reading a pipe to its end
+/// would wait until the node stops. A file has an end without that. It holds a pipe that this
+/// program's own output goes to as well, which cannot be helped without `unsafe` code.
+fn output_through_files(command: &mut Command) -> io::Result<Output> {
+    static NTH: AtomicUsize = AtomicUsize::new(0);
+    let nth = NTH.fetch_add(1, Ordering::Relaxed);
+    let created = |stream: &str| {
+        let name = format!("rad-backup-said-{}-{nth}-{stream}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        // It stays open here, and the name goes at once or when the last program closes it
+        let _ = std::fs::remove_file(&path);
+        io::Result::Ok(file)
+    };
+    let (mut stdout, mut stderr) = (created("stdout")?, created("stderr")?);
+    let status = command
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .status()?;
+    let said = |file: &mut File| {
+        let mut said = Vec::new();
+        file.rewind()?;
+        file.read_to_end(&mut said)?;
+        io::Result::Ok(said)
+    };
+    Ok(Output {
+        status,
+        stdout: said(&mut stdout)?,
+        stderr: said(&mut stderr)?,
+    })
+}
 
 impl Tool {
     /// `rad` pointed at the Radicle home `home`, honouring a `RAD` override.
@@ -89,6 +143,7 @@ impl Tool {
             secrets: Secrets::Only(crate::crypt::Protects::RadicleKey),
             key_passphrase: None,
             is_overheard: false,
+            is_leaving_one_running: false,
         }
     }
 
@@ -118,13 +173,17 @@ impl Tool {
             .home
             .as_ref()
             .map(|home| SecretKey::read(Home::at(home).secret_key()));
+        let starting = Self {
+            is_leaving_one_running: true,
+            ..self.clone()
+        };
         match key {
             Some(Ok(key)) if !key.protection().is_encrypted() => Self {
                 secrets: Secrets::None,
                 key_passphrase: None,
-                ..self.clone()
+                ..starting
             },
-            _ => self.clone(),
+            _ => starting,
         }
     }
 
@@ -136,6 +195,7 @@ impl Tool {
             secrets: Secrets::None,
             key_passphrase: None,
             is_overheard: false,
+            is_leaving_one_running: false,
         }
     }
 
@@ -147,6 +207,7 @@ impl Tool {
             secrets: Secrets::None,
             key_passphrase: None,
             is_overheard: false,
+            is_leaving_one_running: false,
         }
     }
 
@@ -318,14 +379,16 @@ impl Tool {
     }
 
     fn raw<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output> {
-        let finished = self
-            .command(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|source| Error::Spawn {
-                program: self.program.to_string_lossy().into_owned(),
-                source,
-            })?;
+        let mut command = self.command(args);
+        command.stdin(Stdio::null());
+        let finished = match cfg!(windows) && self.is_leaving_one_running {
+            true => output_through_files(&mut command),
+            false => command.output(),
+        }
+        .map_err(|source| Error::Spawn {
+            program: self.program.to_string_lossy().into_owned(),
+            source,
+        })?;
         if self.is_overheard {
             // `RAD` can name `rad` by a long path
             let program = match self.home {
@@ -395,6 +458,25 @@ mod tests {
             .filter(|(_, value)| value.is_none())
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect()
+    }
+
+    // Unix only, like the shell it runs. The code it checks is what Windows runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_leaves_another_running_is_not_waited_for_past_its_own_end() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 20 & echo started; echo 'no route' >&2; exit 3"]);
+        let began = std::time::Instant::now();
+
+        let finished = output_through_files(&mut command).expect("the shell runs");
+
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "it waited for the program left running"
+        );
+        assert_eq!(finished.status.code(), Some(3));
+        assert_eq!(finished.stdout, b"started\n");
+        assert_eq!(finished.stderr, b"no route\n");
     }
 
     #[test]
