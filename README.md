@@ -167,29 +167,11 @@ rad backup prune --keep 7               # delete the older ones, keeping the new
 
 ### Example output
 
-Taking the default archive of a home with four repositories, two of them private:
+`rad backup --output ~/backups` in a home with four repositories, two of them private:
 
-```
-· your node is running. A repository that syncs during the backup may be saved slightly behind.
-  for an exact copy, pass --stop-node
-· reading your policies and repositories
-· archiving the identity
-· archiving policies, aliases and inbox state
-· bundling 2 repositories
+![rad backup, in colour](docs/example-backup.svg)
 
-✓ backed up alice. The archive is at:
-    ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
-  identity: alice (did:key:z6Mk<nid>)
-  saved: your key, 2 private repositories (30.7 KiB)
-  policies: seed 16 repositories, follow 3 nodes
-  opens only with the archive passphrase
-  settings: --tier state --repos private
-
-  to check the archive, run:
-    rad backup verify ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
-```
-
-The two private repositories were saved. The two public ones are on other nodes, so they were left out.
+The two private repositories were saved. The two public ones were left out, because other nodes normally have them.
 
 ### Exit codes
 
@@ -257,35 +239,7 @@ If your key has no passphrase of its own, only the archive's encryption protects
 rad backup restore ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
 ```
 
-```
-· unpacking ~/backups/alice-z6Mk<nid>-20260814T165609Z.tar.zst.age
-✓ the archive holds alice (did:key:z6Mk<nid>)
-· comparing 2 repositories with the network
-  nothing is installed until it finishes. rad waits up to 10 minutes for each answer from a node
-  asking z6Mk<nid>
-  asking z6Mk<nid>
-  asking z6Mk<nid>
-  · example-app    fetched from 3 nodes
-  · example-tool   fetched from 2 nodes
-✓ installed the identity into ~/.radicle
-· restoring 2 repositories
-
-✓ restored alice into ~/.radicle
-  repositories: 2
-  policies: seed 16 repositories, follow 3 nodes
-
-✓ no copy from the nodes in your config has work of yours missing from 2 restored repositories:
-    example-app
-    example-tool
-  only the nodes in your config were asked, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen
-
-! if the machine this archive came from still runs its node, stop it before you start yours
-
-· rebuilding the lists of issues and patches of 2 repositories
-
-  to start your node, run:
-    rad node start
-```
+![rad backup restore, in colour](docs/example-restore.svg)
 
 A restore refuses (exit `4`) while the node for that home is running, or when the home already holds a Radicle identity or data. `--force` overwrites the config and the databases. It keeps the key when it is the same one, and any repository that has newer work than the archive. The home's `config.json` and policies, and any commits the installed copy lacks, are [kept aside](#commits-kept-aside). When the home has a different key, the restore asks first and then keeps the old one as `radicle.retired`. To get back into a key whose passphrase you forgot, move `keys/radicle` out of the home first, so that the archive's key and passphrase replace it.
 

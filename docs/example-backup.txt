@@ -1,0 +1,17 @@
+· your node is running. A repository that syncs during the backup may be saved slightly behind.
+  for an exact copy, pass --stop-node
+· reading your policies and repositories
+· archiving the identity
+· archiving policies, aliases and inbox state
+· bundling 2 repositories
+
+✓ backed up alice. The archive is at:
+    ~/backups/alice-z6MkiHPLnjeC-20261225T100748Z.tar.zst.age
+  identity: alice (did:key:z6MkiHPLnjeCCZQ149HC9eJF1d9n4v4hymyFTB96p8QcXYn8)
+  saved: your key, 2 private repositories (76.0 KiB)
+  policies: seed 4 repositories, follow 1 node
+  opens only with the archive passphrase
+  settings: --tier state --repos private
+
+  to check the archive, run:
+    rad backup verify ~/backups/alice-z6MkiHPLnjeC-20261225T100748Z.tar.zst.age

@@ -53,6 +53,8 @@ class RadBackup < Formula
     zsh_completion.install "generated/_rad-backup" if File.exist?("generated/_rad-backup")
     fish_completion.install "generated/rad-backup.fish" if File.exist?("generated/rad-backup.fish")
     doc.install "README.md", "ARCHIVE-FORMAT.md", "SECURITY.md", "CHANGELOG.md"
+    (doc/"docs").install "docs/example-backup.svg", "docs/example-backup.txt",
+                         "docs/example-restore.svg", "docs/example-restore.txt"
   end
 
   def caveats

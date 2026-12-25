@@ -28,6 +28,10 @@ shell:
 pins:
     ci/pins.sh
 
+# Draw the README's example output from a real run, in colour, into docs/
+examples: build
+    docs/make-examples.sh target/release/rad-backup
+
 # Fix a refusal with `cargo update -p <crate> --precise <older>` and rerun only the last line,
 # because `just deps` would bump the crate straight back
 

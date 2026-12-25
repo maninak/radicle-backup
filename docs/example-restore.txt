@@ -1,0 +1,26 @@
+· unpacking ~/backups/alice-z6MkiHPLnjeC-20261225T100748Z.tar.zst.age
+✓ the archive holds alice (did:key:z6MkiHPLnjeCCZQ149HC9eJF1d9n4v4hymyFTB96p8QcXYn8)
+· comparing 2 repositories with the network
+  nothing is installed until it finishes. rad waits up to 10 minutes for each answer from a node
+  asking z6Mkf1JVh2DcdugCxF8Sti2EHmYton17wqp291pidezjXdgL
+  asking z6MkfqgS1FnzW346KkG5tCbfx3F2HhMTUcws9GvJHM5UpxPe
+  · example-app    fetched from 2 nodes
+  · example-tool   fetched from 2 nodes
+✓ installed the identity into ~/.radicle
+· restoring 2 repositories
+
+✓ restored alice into ~/.radicle
+  repositories: 2
+  policies: seed 4 repositories, follow 1 node
+
+✓ no copy from the nodes in your config has work of yours missing from 2 restored repositories:
+    example-app
+    example-tool
+  only the nodes in your config were asked, and about a private repository only those the archive says may have it, so a newer copy on any other node goes unseen
+
+! if the machine this archive came from still runs its node, stop it before you start yours
+
+· rebuilding the lists of issues and patches of 2 repositories
+
+  to start your node, run:
+    rad node start

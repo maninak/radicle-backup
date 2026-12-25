@@ -113,6 +113,8 @@ jobs:
           [ -f "$binary" ] || binary="$binary.exe"
           cp "$binary" "dist/$name/"
           cp README.md ARCHIVE-FORMAT.md SECURITY.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          mkdir "dist/$name/docs"
+          cp docs/example-* "dist/$name/docs/"
           # `packaging/generated/rad-restore` is a symlink that dangles until installed. BSD
           # `cp -r` follows it and fails, and `-R` copies the link on GNU and BSD alike.
           cp -R packaging/generated "dist/$name/generated"

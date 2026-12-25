@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="854" height="571" viewBox="0 0 854 571">
+<style>
+  svg { --bg: #151a17; --fg: #d6ddd8; --d: #78847d; --w: #ffffff; --r: #ef7b74;
+        --g: #8fcf8a; --y: #e2c06a; --c: #6cc6c9; --bar: #2a312d }
+  @media (prefers-color-scheme: light) {
+    svg { --bg: #fbfbf8; --fg: #2a2f2c; --d: #8a928d; --w: #000000; --r: #b3261e;
+          --g: #2c7a2c; --y: #9a6a00; --c: #00707a; --bar: #e6e8e3 } }
+  text { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+         fill: var(--fg); white-space: pre }
+  .d { fill: var(--d) } .w { fill: var(--w) } .b { font-weight: 700 } .r { fill: var(--r) }
+  .g { fill: var(--g) } .y { fill: var(--y) } .c { fill: var(--c) }
+  .bg { fill: var(--bg) } .bar { fill: var(--bar) }
+</style>
+<rect class="bg" width="854" height="571" rx="8"/>
+<rect class="bar" width="854" height="28" rx="8"/>
+<rect class="bar" y="20" width="854" height="8"/>
+<circle cx="18" cy="14" r="5" fill="#ef6b5f"/><circle cx="36" cy="14" r="5" fill="#f5bd4f"/><circle cx="54" cy="14" r="5" fill="#61c454"/>
+<text x="18" y="54" xml:space="preserve"><tspan class="d">·</tspan> unpacking ~/backups/alice-z6MkiHPLnjeC-20261225T100748Z.tar.zst.age</text>
+<text x="18" y="73" xml:space="preserve"><tspan class="g">✓</tspan> the archive holds alice (did:key:z6MkiHPLnjeCCZQ149HC9eJF1d9n4v4hymyFTB96p8QcXYn8)</text>
+<text x="18" y="92" xml:space="preserve"><tspan class="d">·</tspan> comparing 2 repositories with the network</text>
+<text x="18" y="111" xml:space="preserve"><tspan class="d">  nothing is installed until it finishes. rad waits up to 10 minutes for each answer from a node</tspan></text>
+<text x="18" y="130" xml:space="preserve"><tspan class="d">  asking z6Mkf1JVh2DcdugCxF8Sti2EHmYton17wqp291pidezjXdgL</tspan></text>
+<text x="18" y="149" xml:space="preserve"><tspan class="d">  asking z6MkfqgS1FnzW346KkG5tCbfx3F2HhMTUcws9GvJHM5UpxPe</tspan></text>
+<text x="18" y="168" xml:space="preserve">  <tspan class="d">·</tspan> example-app    fetched from 2 nodes</text>
+<text x="18" y="187" xml:space="preserve">  <tspan class="d">·</tspan> example-tool   fetched from 2 nodes</text>
+<text x="18" y="206" xml:space="preserve"><tspan class="g">✓</tspan> installed the identity into ~/.radicle</text>
+<text x="18" y="225" xml:space="preserve"><tspan class="d">·</tspan> restoring 2 repositories</text>
+<text x="18" y="244" xml:space="preserve"></text>
+<text x="18" y="263" xml:space="preserve"><tspan class="g">✓</tspan> <tspan class="w b">restored alice into ~/.radicle</tspan></text>
+<text x="18" y="282" xml:space="preserve"><tspan class="d">  repositories: 2</tspan></text>
+<text x="18" y="301" xml:space="preserve"><tspan class="d">  policies: seed 4 repositories, follow 1 node</tspan></text>
+<text x="18" y="320" xml:space="preserve"></text>
+<text x="18" y="339" xml:space="preserve"><tspan class="g">✓</tspan> no copy from the nodes in your config has work of yours missing from 2 restored repositories:</text>
+<text x="18" y="358" xml:space="preserve">    example-app</text>
+<text x="18" y="377" xml:space="preserve">    example-tool</text>
+<text x="18" y="396" xml:space="preserve"><tspan class="d">  only the nodes in your config were asked, and about a private repository only those the archive</tspan></text>
+<text x="18" y="415" xml:space="preserve"><tspan class="d">  says may have it, so a newer copy on any other node goes unseen</tspan></text>
+<text x="18" y="434" xml:space="preserve"></text>
+<text x="18" y="453" xml:space="preserve"><tspan class="y">!</tspan> if the machine this archive came from still runs its node, stop it before you start yours</text>
+<text x="18" y="472" xml:space="preserve"></text>
+<text x="18" y="491" xml:space="preserve"><tspan class="d">·</tspan> rebuilding the lists of issues and patches of 2 repositories</text>
+<text x="18" y="510" xml:space="preserve"></text>
+<text x="18" y="529" xml:space="preserve">  to start your node, run:</text>
+<text x="18" y="548" xml:space="preserve">    <tspan class="c">rad node start</tspan></text>
+</svg>
