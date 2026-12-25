@@ -68,7 +68,7 @@ jobs:
       # pull a crate the dependency-age check never sees as added.
       - name: Lints
         run: cargo clippy --all-targets --locked
-      # Simulates on linux what the windows job compiles for real
+      # Compiles on linux what a system that is neither unix nor windows would
       - name: Non-unix checks
         if: matrix.os == 'ubuntu-latest'
         run: ci/nonunix.sh
@@ -80,8 +80,8 @@ jobs:
       - name: Wasm library
         if: matrix.os == 'ubuntu-latest'
         run: ci/wasm.sh
-      # The integration suite drives the real binary against a real git. Windows runs the path
-      # where a file cannot be restricted to one user, and this is that path's only test.
+      # The integration suite drives the real binary against a real git. The windows job is the
+      # only test of the rights that `src/acl.rs` sets and of a node's socket there.
       - name: Tests
         run: cargo test --locked
 

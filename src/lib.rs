@@ -39,6 +39,8 @@ pub mod key;
 pub mod manifest;
 pub mod move_code;
 
+#[cfg(all(feature = "cli", any(windows, test)))]
+mod acl;
 #[cfg(feature = "cli")]
 mod app;
 #[cfg(feature = "cli")]

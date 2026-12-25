@@ -1090,9 +1090,11 @@ fn read_hostname() -> Option<String> {
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            std::env::var("HOSTNAME")
-                .ok()
-                .filter(|name| !name.is_empty())
+            // The second is the name Windows sets
+            ["HOSTNAME", "COMPUTERNAME"]
+                .into_iter()
+                .filter_map(|variable| std::env::var(variable).ok())
+                .find(|name| !name.is_empty())
         })
         // macOS and the BSDs have neither of the two above, and `uname -n` is POSIX
         .or_else(|| {

@@ -428,7 +428,7 @@ pub struct Prune {
 #[derive(Parser, Debug, Clone)]
 pub struct Schedule {
     /// How often to create an archive: `daily`, `weekly`, `hourly`, or a systemd calendar
-    /// expression such as `Mon,Thu 04:00`.
+    /// expression such as `Mon,Thu 04:00`. Only systemd uses it.
     #[arg(long, value_name = "WHEN", default_value = "daily")]
     pub every: String,
 
@@ -493,9 +493,10 @@ pub struct Restore {
     /// Skip comparing the archive with the network.
     ///
     /// Other nodes may hold newer work of yours than the archive. Starting the node or writing
-    /// to a restored repository then makes your history diverge for good. When you are online,
-    /// run the restore again with --force and without this flag before you do either. A
-    /// restore with this flag exits 3 when the archive has repositories.
+    /// to a restored repository then makes your sigrefs, the signed list of what you publish,
+    /// diverge for good. When you are online, run the restore again with --force and without
+    /// this flag before you do either. A restore with this flag exits 3 when the archive has
+    /// repositories.
     ///
     /// Without this flag, a restore that could not do the comparison exits 3.
     #[arg(long, alias = "no-reconcile")]

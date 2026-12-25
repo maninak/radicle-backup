@@ -36,7 +36,7 @@ Anything a user reads, in the terminal, the README or the changelog, is written 
 
 - Short sentences, one idea each, separated by full stops.
 - When a message points at something, say which thing specifically. Write "the restored repository", "your node" or the path.
-- Avoid internal words such as signed refs, manifest, schema or routing table. Prefer the words `rad` itself shows users.
+- Avoid internal words such as manifest, schema or routing table. Prefer the words `rad` itself shows users. Say sigrefs, never "your history", because that reads as git history.
 - Say whether the user must act, and how.
 - Keep every message true in every branch that prints it.
 - Docs do not copy the code's cases (each exit-code trigger, each message). They state the rule and leave the details to the output.
@@ -67,6 +67,6 @@ CI runs those ten on Linux, the shell checks among them out of `ci/` so that the
 
 ## Releasing
 
-Maintainer only. `just release <version>` bumps `Cargo.toml` and `Cargo.lock`, renames `CHANGELOG.md`'s `## [Unreleased]` heading to the version and its date, stamps the version into `ARCHIVE-FORMAT.md`'s sample manifest and into its version-history row when that row is still marked `unreleased`, which it is only on a release that changes the format, runs `just check`, then commits and tags `v<version>`, all locally. Pushing the tag is the publish: `.github/workflows/release.yml` builds every artifact, signs the checksums, refreshes the apt repository and pushes the crate.
+Maintainer only. `just release <version>` bumps `Cargo.toml` and `Cargo.lock`, renames `CHANGELOG.md`'s `## [Unreleased]` heading to the version and its date, stamps the version into `ARCHIVE-FORMAT.md`'s sample manifest and into its version-history row when that row is still marked `unreleased`, which it is only on a release that changes the format, runs `just check`, then commits and tags `v<version>`, all locally. Push `master` first, with `--no-follow-tags`, and wait for its three `test` jobs, because the release refuses a commit they have not passed on. Pushing the tag is the publish: `.github/workflows/release.yml` builds every artifact, signs the checksums, refreshes the apt repository and pushes the crate.
 
 A released changelog carries no empty `## [Unreleased]` heading. The first change committed after a release opens one, in the same commit that adds the first entry under it.

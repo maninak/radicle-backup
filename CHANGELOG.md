@@ -4,12 +4,25 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- On Windows, `schedule` now prints a PowerShell line that has the Task Scheduler take a backup every day. It used to print a line for cron, which Windows does not have.
+- On Windows, `rad-backup` no longer restores to a network share or to a USB stick with FAT or exFAT, or puts its working files there, because other accounts could open your key. To back up a home that is already on one, pass `--temp-dir` with a folder on a local disk.
+
 ### Fixed
 
+- On Windows, every command now sees whether your node is running, as on Linux. It used to take every node for stopped, so a restore could write into a home that a running node was writing into too.
+- On Windows, `restore` no longer hangs while it compares your repositories with the network.
+- On Windows, `rad-backup` now finds your Radicle home in your user folder, as `rad` does. It used to stop and ask for `RAD_HOME` or `--home` when `HOME` was not set.
+- On Windows, the commands it prints for a home you chose now work in PowerShell.
 - Two backups that write to the same file at the same time no longer mix. The one that finished first could leave the other's unfinished archive there.
-- `backup` to a folder now deletes the unfinished archives that killed backups of the same identity left there more than 12 hours earlier. They used to stay and take up space. It leaves those that version 0.7.0 and older wrote, so delete these `.partial` files yourself when no backup is running.
-- Two runs that write the same file in your home at the same time, such as the key or `config.json`, no longer leave it cut short.
-- `restore` also checks the version of `radicle-node`. With one older than 1.8.0 it does not compare your repositories with the network, and exits `3`. When `rad` or `radicle-node` was built without a version number, it now tells you to install a release build.
+- `backup` to a folder now deletes the unfinished archives that killed backups of the same identity left there more than 12 hours earlier. It leaves those of version 0.7.0 and older, which end in `.tar.partial` or `.tar.zst.partial`. Delete them yourself when no backup is running.
+- Two runs that write the same file in your home at the same time, such as the key or `config.json`, no longer leave it cut short. `rad-backup` also deletes what a killed run left of such a file, and warns about one that version 0.7.0 or older left, because it may hold your key.
+- `restore` also checks the version of `radicle-node`. With one older than 1.8.0 it does not compare your repositories with the network, and exits `3`. It now says what to do when `rad` or `radicle-node` was built without a version number.
+
+### Security
+
+- On Windows, only your account and administrators can now open the keys, archives and working files it writes, except an archive on a network share or on a USB stick with FAT or exFAT. They used to get the rights of the folder they were in. Files an older version wrote keep the rights they have.
 
 ## [0.7.0] - 2026-12-23
 

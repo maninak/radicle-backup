@@ -250,5 +250,7 @@ release version:
     git tag -a "v$v" -m "v$v"
     echo
     echo "v$v is committed and tagged, and nothing has left this machine. Read it with"
-    echo "'git show v$v', then release with:"
-    echo "    git push origin master && git push origin v$v && git push github master && git push github v$v"
+    echo "'git show v$v', then push master alone, whatever push.followTags says:"
+    echo "    git push --no-follow-tags origin master && git push --no-follow-tags github master"
+    echo "Wait until its three test jobs have passed on GitHub, then release with:"
+    echo "    git push origin v$v && git push github v$v"

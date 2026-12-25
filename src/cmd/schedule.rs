@@ -9,6 +9,8 @@ use crate::error::{Error, Result};
 use crate::exec::Tool;
 use crate::term;
 
+mod windows;
+
 /// The header stamped into every unit this command writes, which tells a unit it may replace
 /// from a hand-written one.
 ///
@@ -41,6 +43,9 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
     // A bad `--keep` here would be installed into a file a timer reads every night
     if let Some(keep) = args.keep {
         crate::cmd::refuse_keep_zero(keep)?;
+    }
+    if cfg!(windows) {
+        return windows::run(ctx, args);
     }
     let systemctl = Tool::on_path("systemctl");
     if !systemctl.is_available() {
@@ -80,7 +85,7 @@ pub fn run(ctx: &Ctx, args: &Schedule) -> Result<()> {
         ctx.term
             .ok("the timer is off. The unit files are still there");
         ctx.term.hint(&format!(
-            "turn it back on with `{}`",
+            "turn it back on with `{}` and the options you gave it before",
             rad_backup_command(ctx, "schedule")
         ));
         return Ok(());
@@ -346,7 +351,8 @@ fn status(ctx: &Ctx, systemctl: &Tool) -> Result<()> {
     } else {
         ctx.term.warn("no backup is scheduled on this machine");
         ctx.term.detail(&format!(
-            "turn one on with `{}`",
+            "turn one on with `{}` and your options, such as --output. If you had one before, \
+             give it the same options again",
             rad_backup_command(ctx, "schedule")
         ));
     }
@@ -461,13 +467,17 @@ fn rad_from_env(explicit: Option<OsString>) -> Result<PathBuf> {
 ///
 /// A symlink is returned unresolved, so a `rad` upgraded by repointing its link stays in use.
 fn find_program(name: &OsStr, search: Option<&OsStr>, cwd: &Path) -> Option<PathBuf> {
-    let name = Path::new(name);
+    let mut name = PathBuf::from(name);
+    // Windows finds `rad.exe` when asked for `rad`
+    if name.extension().is_none() {
+        name.set_extension(std::env::consts::EXE_EXTENSION);
+    }
     if name.components().count() > 1 {
         return Some(cwd.join(name)).filter(|path| is_program(path));
     }
     std::env::split_paths(search?)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&name))
         .find(|path| is_program(path))
 }
 
@@ -556,7 +566,7 @@ fn environment_file_from_env() -> Result<PathBuf> {
 }
 
 fn home_dir_from_env() -> Result<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+    crate::home::user_folder_from_env().ok_or_else(|| {
         Error::refused(
             "cannot tell where your home directory is",
             "set HOME, or XDG_CONFIG_HOME",

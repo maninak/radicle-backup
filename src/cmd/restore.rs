@@ -20,7 +20,7 @@ use crate::network::{self, Copy, Fetched, Place, Question, Standing};
 use crate::perms::{copy_doc, copy_secret, set_dir_owner_only};
 use crate::rad::{Cached, PolicyCommand, Rad};
 use crate::state;
-use crate::term::{self, Mark, shell_quoted};
+use crate::term::{self, Mark, with_rad_home};
 use zeroize::Zeroizing;
 
 /// Asks whether to restore through a link at one of the home's own directories, and returns
@@ -140,10 +140,33 @@ fn refuse_a_key_link_that_leads_nowhere(home: &Home) -> Result<()> {
     }
 }
 
+/// Refuses a home, or a keys folder, where other accounts could open the key. Asked before
+/// anything is unpacked or made, because a restore would otherwise stop only when it is about
+/// to install the key.
+fn refuse_a_home_open_to_others(home: &Home) -> Result<()> {
+    // `keys` can be a link to another disk
+    for named in [home.path(), &home.keys_dir()] {
+        let whole = std::path::absolute(named).map_err(|e| Error::io(named, e))?;
+        let there = whole.ancestors().find(|above| above.is_dir());
+        if there.is_some_and(crate::perms::is_open_to_others) {
+            return Err(Error::refused(
+                format!(
+                    "{} is on a network share or on a disk that keeps no rights, such as a USB \
+                     stick with FAT or exFAT, so other accounts could open your key there",
+                    named.display()
+                ),
+                "restore to a folder on a local NTFS disk with --home <path>",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn run(ctx: &Ctx, args: &Restore) -> Result<std::process::ExitCode> {
     refuse_a_key_link_that_leads_nowhere(&ctx.home)?;
     // The links are settled before the `--words` branch, which also writes a key into `keys`
     let settled = settle_directories_that_point_elsewhere(ctx)?;
+    refuse_a_home_open_to_others(&ctx.home)?;
     if args.words {
         return crate::cmd::words::restore(ctx, args.alias.as_deref())
             .map(|()| std::process::ExitCode::SUCCESS);
@@ -397,9 +420,9 @@ fn refuse_a_leftover_node(ctx: &Ctx, parent: &Path) -> Result<()> {
                         home.path().display()
                     ),
                     format!(
-                        "if that restore is no longer running, stop its node with `RAD_HOME={} \
-                         rad node stop`, then restore again",
-                        shell_quoted(&home.path().display().to_string())
+                        "if that restore is no longer running, stop its node with `{}`, then \
+                         restore again",
+                        with_rad_home(home.path(), "rad node stop")
                     ),
                 ));
             }
@@ -560,7 +583,7 @@ fn keep_the_key_already_here(ctx: &Ctx, staging: &Path) -> Result<()> {
     let existing = ctx.home.secret_key();
     // The mode of a file behind a link is up to whoever put the link there
     if !existing.is_symlink()
-        && let Err(e) = crate::perms::set_mode(&existing, crate::perms::MODE_SECRET)
+        && let Err(e) = crate::perms::set_file_owner_only(&existing)
     {
         ctx.term.warn(&format!(
             "the key could not be made readable by you alone: {e}"
@@ -1034,13 +1057,13 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
     if restored.is_empty() {
         return;
     }
-    let home = format!(
-        "RAD_HOME={}",
-        shell_quoted(&ctx.home.path().display().to_string())
-    );
-    let migrate = format!("run `{home} rad cob migrate`");
-    let recache =
-        |kind: Cached, rid: &str| format!("`{home} rad {} cache --repo {rid}`", kind.subcommand());
+    let here = |command: &str| with_rad_home(ctx.home.path(), command);
+    let auth = here("rad auth");
+    let migrate = format!("run `{}`", here("rad cob migrate"));
+    let recache = |kind: Cached, rid: &str| {
+        let command = format!("rad {} cache --repo {rid}", kind.subcommand());
+        format!("`{}`", here(&command))
+    };
     let manual = &format!(
         "{migrate}, then {} and {} for each repository",
         recache(Cached::Issues, "<rid>"),
@@ -1114,14 +1137,14 @@ fn rebuild_caches(ctx: &Ctx, restored: &[RepoRecord], passphrase: Option<Zeroizi
                 how_to_install_the_archives_key(ctx)
             ));
             ctx.term.detail(&format!(
-                "if you do, start an ssh-agent if none runs, then run `{home} rad auth` before you \
+                "if you do, start an ssh-agent if none runs, then run `{auth}` before you \
                  retry"
             ));
         } else if is_key_locked {
             ctx.term.detail(
                 "your Radicle key has a passphrase. Before you retry, start an ssh-agent if none runs",
             );
-            ctx.term.detail(&format!("then run `{home} rad auth`"));
+            ctx.term.detail(&format!("then run `{auth}`"));
         }
         for line in &failed {
             ctx.term.detail(line);
@@ -1654,7 +1677,7 @@ fn what_came(repo: &RepoRecord, plan: &Plan, fetched: &Fetched) -> (Mark, String
         ));
     }
     came.push_str(match (plan.standing, &plan.source) {
-        (Standing::Split, _) => ". Your work has split into two histories",
+        (Standing::Split, _) => ". Your sigrefs have diverged",
         (Standing::Ahead, _) => ". The archive or this home has work of yours that they lack",
         (Standing::NewerCopy, Source::Home) => {
             ". The copy in this home is newer than the archive's"
@@ -2245,7 +2268,7 @@ impl Outcome {
                 format!("{restored} without {dropped} of {}.", repositories(all))
             }
             Self::Split(n) => format!(
-                "{restored}. Your work has split into two histories in {}.",
+                "{restored}. Your sigrefs have diverged in {}.",
                 repositories(n)
             ),
             Self::NothingCompared => {
@@ -2472,8 +2495,8 @@ fn report(
             &format!("follow {}", manifest.identity.node_id),
         ));
         term.detail(
-            "without that the download leaves your own work out, and your next push there splits \
-             your history",
+            "without that the download leaves your own work out, and your next push there makes \
+             your sigrefs diverge",
         );
     }
     names.report_what_agrees(plans, &verdict);
@@ -2653,7 +2676,7 @@ fn report_comparison(
     if !verdict.split.is_empty() {
         term.blank();
         term.fail(&format!(
-            "your work has split into two histories in {}:",
+            "your sigrefs, the signed list of what you publish, have diverged in {}:",
             term::count(verdict.split.len(), "repository", "repositories")
         ));
         names.list(&verdict.split, |_| {});
@@ -2750,8 +2773,7 @@ fn report_not_checked(names: &Names, plans: &Plans, listed: &[&str], restored: &
     };
     say(pick(&|rid| restored.split.contains(rid)), &|them| {
         format!(
-            "your work has split into two histories in {them}, and the network's side could not be \
-             installed"
+            "your sigrefs have diverged in {them}, and the network's side could not be installed"
         )
     });
     say(
@@ -2912,8 +2934,8 @@ fn report_how_to_check(
     }
     if !signed.is_empty() {
         term.detail(
-            "starting your node could split your history for good, if another node has newer work \
-             of yours",
+            "starting your node could make your sigrefs diverge for good, if another node has newer \
+             work of yours",
         );
     }
     // One that was not restored, or not from the network's copy, is left out of the advice about

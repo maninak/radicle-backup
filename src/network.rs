@@ -18,7 +18,7 @@ use crate::git::{self, Git};
 use crate::home::Home;
 use crate::key::SecretKey;
 use crate::manifest::RepoRecord;
-use crate::perms::{copy_doc, copy_secret, create_private_dir};
+use crate::perms::{copy_doc, copy_secret, create_private_dir, once_closed};
 use crate::rad::{self, Rad};
 use crate::term;
 use serde_json::{Value, json};
@@ -210,30 +210,38 @@ pub fn fetch(
     if asked.is_empty() {
         return Ok(fetched);
     }
+    // Radicle has no release builds for Windows, and a build takes its version from this
+    // variable
+    let give_a_version = |program: &str| match cfg!(windows) {
+        true => format!("build {program} again with RADICLE_VERSION set to its version"),
+        false => format!("install a release build of {program}"),
+    };
     // Before the passphrase, because a program too old to compare has nothing to use it for
     let programs = [
         (
             "rad",
             Rad::new(home.path()).version(),
             "update rad to 1.8.0 or newer",
-            "install a release build of rad",
         ),
         (
             "radicle-node",
             rad::node_version(),
             "put radicle-node 1.8.0 or newer first on your PATH",
-            "install a release build of radicle-node",
         ),
     ];
-    let too_old: Vec<(String, &str)> = programs
+    let too_old: Vec<(String, String)> = programs
         .into_iter()
-        .filter_map(|(program, said, newer, release_build)| {
+        .filter_map(|(program, said, newer)| {
             let said = said.unwrap_or_default();
             let warning = version_warning(program, &said)?;
             // A build made without git tags gives a commit or `unknown` as its version, however
             // new it is. One that says nothing is missing or broken.
             let has_no_version = !said.is_empty() && rad::notices_a_replay(&said).is_none();
-            Some((warning, if has_no_version { release_build } else { newer }))
+            let remedy = match has_no_version {
+                true => give_a_version(program),
+                false => newer.to_string(),
+            };
+            Some((warning, remedy))
         })
         .collect();
     if !too_old.is_empty() {
@@ -241,7 +249,7 @@ pub fn fetch(
         let mut remedies = Vec::new();
         for (warning, remedy) in &too_old {
             ctx.term.detail(warning);
-            remedies.push(*remedy);
+            remedies.push(remedy.as_str());
         }
         let get_rad = remedies.join(" and ");
         ctx.term.detail(&format!(
@@ -463,10 +471,6 @@ impl<'a> Running<'a> {
     }
 
     fn wait_until(&self, wanted: impl Fn(&crate::home::NodeState) -> bool) -> bool {
-        // Without a control socket to poll, the wait could only time out
-        if cfg!(not(unix)) {
-            return true;
-        }
         let deadline = Instant::now() + NODE_START_TIMEOUT;
         loop {
             if wanted(&self.home.probe_node_state()) {
@@ -495,7 +499,7 @@ impl Drop for Running<'_> {
                 .detail("stop that `radicle-node` process yourself before you start your own node");
             self.ctx
                 .term
-                .detail("two nodes with one key split your history");
+                .detail("two nodes with one key make your sigrefs diverge");
         }
     }
 }
@@ -775,7 +779,7 @@ impl<'a> Session<'a> {
         if !self.home.probe_node_state().is_stopped() {
             return self.still_running();
         }
-        if let Err(e) = std::fs::rename(self.home.storage(), &to) {
+        if let Err(e) = once_closed(|| std::fs::rename(self.home.storage(), &to)) {
             return self.stuck(format!(
                 "what it handed over could not be kept for the comparison: {e}"
             ));
@@ -795,7 +799,7 @@ impl<'a> Session<'a> {
         if !self.home.probe_node_state().is_stopped() {
             return self.still_running();
         }
-        match std::fs::remove_dir_all(self.home.path()) {
+        match once_closed(|| std::fs::remove_dir_all(self.home.path())) {
             Ok(()) => contact,
             Err(e) => self.stuck(Error::io(self.home.path(), e).one_line()),
         }
@@ -923,7 +927,7 @@ impl Standing {
             }
             Self::NewerCopy => "a copy newer than the archive's was restored",
             Self::Ahead => "holds work of yours that no node that answered has",
-            Self::Split => "holds only one side of your work, which has split in two",
+            Self::Split => "holds only one side of your sigrefs, which have diverged",
             Self::NothingToCompare => "no node in your config handed over a copy",
             Self::NotChecked => "not checked",
         }

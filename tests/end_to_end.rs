@@ -42,9 +42,13 @@ fn scratch_root(name: &str) -> PathBuf {
     }
 }
 
+/// Without the name, because the temp directory of a Windows account leaves no room for one in
+/// the 108 bytes of `sun_path` there.
 #[cfg(not(unix))]
-fn scratch_root(name: &str) -> PathBuf {
-    std::env::temp_dir().join(name)
+fn scratch_root(_name: &str) -> PathBuf {
+    static NTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("rb-{}-{nth}", std::process::id()))
 }
 
 struct Fixture {
@@ -1489,7 +1493,7 @@ fn a_repository_that_could_not_be_restored_over_a_copy_in_the_home_is_one_to_che
             "could not be restored",
             "1 repository must be checked",
             "Do not start your node or write in it yet",
-            "could split your history for good",
+            "could make your sigrefs",
         ] {
             assert!(said.contains(line), "{line}: {said}");
         }
@@ -1610,7 +1614,7 @@ fn a_split_is_named_when_the_side_of_the_network_cannot_be_installed() {
         let said = stderr(ran);
         assert_checks_failed(ran, "a restore of a split history");
         assert_ne!(signed_head(&home), signed_head(&fixture.home()), "{said}");
-        assert!(said.contains("split into two histories"), "{said}");
+        assert!(said.contains("have diverged in "), "{said}");
         assert!(
             said.contains("Do not start your node or write in it yet"),
             "{said}"
@@ -1670,7 +1674,7 @@ fn a_split_whose_other_side_cannot_be_kept_is_still_reported_as_one() {
     let said = stderr(&ran);
     assert_checks_failed(&ran, "a restore of a split history");
     assert_eq!(signed_head(&home), signed_head(&fixture.home()), "{said}");
-    assert!(said.contains("split into two histories"), "{said}");
+    assert!(said.contains("have diverged in 1 repository"), "{said}");
     assert!(said.contains("Do not delete the archive"), "{said}");
     assert!(!said.contains("in the files below"), "{said}");
 }
@@ -2496,11 +2500,9 @@ fn without_git_a_restore_says_no_repositories_came_back_instead_of_reporting_suc
         said.contains(RID),
         "the repositories it could not restore must be named: {said}"
     );
-    // The run deletes its scratch directory on the way out, so no hint may point there. The
-    // Windows permissions warning names it too, without sending the reader there.
+    // The run deletes its scratch directory on the way out, so no hint may point there
     let scratch_hint = said
         .lines()
-        .filter(|line| !line.contains("cannot restrict a file to one user"))
         .find(|line| line.contains(".rad-backup") || line.contains("staging"));
     assert_eq!(
         scratch_hint, None,
@@ -3135,6 +3137,38 @@ fn restoring_into_an_occupied_home_is_refused_before_anything_is_overwritten() {
     assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
     let after = std::fs::read(fixture.home().join("keys/radicle")).expect("the key is readable");
     assert_eq!(before, after, "a refused restore still touched the key");
+}
+
+#[cfg(unix)]
+fn listen(socket: &Path) -> std::os::unix::net::UnixListener {
+    std::os::unix::net::UnixListener::bind(socket).expect("the socket is bindable")
+}
+
+#[cfg(windows)]
+fn listen(socket: &Path) -> uds_windows::UnixListener {
+    uds_windows::UnixListener::bind(socket).expect("the socket is bindable")
+}
+
+/// Two writers in one home split the identity's history, whatever `--force` allows.
+#[test]
+#[cfg(not(all(not(unix), not(windows))))]
+fn a_forced_restore_into_a_home_whose_node_is_running_is_refused() {
+    let fixture = Fixture::create("node-is-up");
+    let backups = fixture.path("backups");
+    let args = ["--tier", "identity", "--output", &backups.to_string_lossy()];
+    let ran = fixture.run(&[&args[..], &["--yes"]].concat(), &fixture.home());
+    assert_success(&ran, "taking a backup");
+    let archive = only_archive(&backups).to_string_lossy().into_owned();
+
+    let node = listen(&fixture.home().join("node/control.sock"));
+    let restore = ["restore", "--force", "--yes", "--no-sync", &archive];
+    let ran = fixture.run(&restore, &fixture.home());
+    assert_eq!(ran.status.code(), Some(4), "{}", stderr(&ran));
+    assert!(stderr(&ran).contains("node stop"), "{}", stderr(&ran));
+
+    drop(node);
+    let ran = fixture.run(&restore, &fixture.home());
+    assert_success(&ran, "the same restore once the node is gone");
 }
 
 /// A link at `keys`, `node` or `storage` needs consent before a restore writes through it.

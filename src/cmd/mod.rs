@@ -474,7 +474,8 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.path) {
+        let deleted = crate::perms::once_closed(|| std::fs::remove_dir_all(&self.path));
+        if let Err(e) = deleted {
             // Working files can hold repository data, so a failed removal is reported though
             // nothing can be done about it here
             crate::term::warn_without_a_term(&format!(
@@ -506,10 +507,7 @@ impl Commands {
 
     pub fn rad(&self, rest: &str) -> String {
         match &self.chosen_home {
-            Some(home) => format!(
-                "RAD_HOME={} rad {rest}",
-                crate::term::shell_quoted(&home.display().to_string())
-            ),
+            Some(home) => crate::term::with_rad_home(home, &format!("rad {rest}")),
             None => format!("rad {rest}"),
         }
     }

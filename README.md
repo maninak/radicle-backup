@@ -21,7 +21,7 @@ rad backup move <output-path>   # move everything to a new computer
 
 - The default archive holds what the network cannot give back, such as your key, your settings and your private repositories, which by default are on no other node. It leaves out public ones, which other nodes normally have. `rad backup doctor` warns about any your node has seen on no other node.
 - If you already run borg or restic, `rad backup --stdout` writes the archive to their stdin.
-- `restore` compares every restored repository with the network before handing control back, because pushing on top of stale signed refs makes your own peer history diverge for good.
+- `restore` compares every restored repository with the network before handing control back, because pushing from an old copy makes your sigrefs, the signed list of what you publish, diverge for good.
 - An archive is `tar` inside `zstd` inside optional `age`, with recovery instructions and a shell script inside it, so you can restore it without this tool.
 
 ## Install
@@ -68,12 +68,33 @@ curl -fsSL https://github.com/maninak/radicle-backup/releases/latest/download/ra
 sudo install -m 755 rad-backup-x86_64-unknown-linux-musl/rad-backup /usr/local/bin/
 ```
 
-Every release has signed checksums. Check them with `verify.sh` from a Radicle clone, because the copy in the release came from the same place as the binary:
+Every release has signed checksums. To check a download, put it in one folder with `sha256sums.txt` and `sha256sums.txt.sig` from the [release page](https://github.com/maninak/radicle-backup/releases/latest). Then run `verify.sh` from a Radicle clone, because the copy in the release came from the same place as the binary:
 
 ```sh
 rad clone rad:zwuwC3UnuVYy2tvG9dd11QCUbA7J &&
 radicle-backup/packaging/release/verify.sh <the directory you downloaded into>
 ```
+
+</details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+Install it on the side where your Radicle CLI is. From the other side it cannot see whether your node is running.
+
+**In WSL**, install it as on Linux. To keep archives on a Windows disk, use `--output /mnt/c/Users/<your name>/Backups`. WSL is usually on that same disk, so keep a copy elsewhere too, even if `doctor` finds nothing wrong. A [schedule](#running-it-on-a-schedule) there runs only while WSL does, and catches up the next time you open it.
+
+**On Windows itself**, run this in PowerShell. It puts `rad-backup.exe` beside your `rad.exe`:
+
+```powershell
+Invoke-WebRequest https://github.com/maninak/radicle-backup/releases/latest/download/rad-backup-x86_64-pc-windows-msvc.zip -UseBasicParsing -OutFile rad-backup.zip
+Expand-Archive rad-backup.zip . -Force
+Copy-Item rad-backup-x86_64-pc-windows-msvc\rad-backup.exe (Split-Path (Get-Command rad).Source)
+```
+
+- Before you build `rad` and `radicle-node`, set their version, for example `$env:RADICLE_VERSION = "1.10.3"`. Without it, `restore` compares nothing with the network.
+- In PowerShell before 7.4, use `--output` and not `--stdout`, because `>` and `|` damage the archive.
+- `rad-backup` does not restore to a network share or to a USB stick with FAT or exFAT, because other accounts could open your key there. To back up a home that is already on one, pass `--temp-dir` with a folder on a local disk.
 
 </details>
 
@@ -124,7 +145,8 @@ rad backup --stdout | ssh backup-host 'cat > radicle.tar.zst.age'   # straight t
 rad backup --keep 7                     # delete this identity's older archives, keep the newest 7
 
 rad backup --dry-run                    # what it would include, and roughly how big, writing nothing
-rad backup schedule --output ~/backups  # take one automatically on a systemd user timer
+# take one automatically on a systemd user timer, with the passphrase in a file
+rad backup schedule --output ~/backups --passphrase-file ~/.secret
 
 rad backup doctor                       # what you would lose right now
 rad backup diff                         # has anything changed since the last archive?
@@ -269,12 +291,13 @@ A restore refuses (exit `4`) while the node for that home is running, or when th
 
 When `keys`, `node` or `storage` is a symlink, the restore asks before writing through it, and `--yes` answers yes.
 
-[//]: # (The old heading's anchor. Links already sent out still use it.)
+[//]: # (The old headings' anchors. Links already sent out still use them.)
 <a id="the-fork-hazard-and-what-this-does-about-it"></a>
+<a id="diverged-history-and-what-this-does-about-it"></a>
 
-### Diverged history, and what this does about it
+### Diverged sigrefs, and what this does about it
 
-If you restore a backup taken before your last push and then write on top of it, you sign a second, conflicting history under your own identity. Starting the node can be enough. Other nodes cannot merge the two.
+If you restore a backup taken before your last push and then write on top of it, you sign a second, conflicting version of your sigrefs. Starting the node can be enough. Other nodes cannot merge the two.
 
 So before it writes to your home, `restore` gets each archived repository from the nodes your config names (a private one only from those allowed to have it) and installs the copy that has more. When each copy has work that the other lacks, it installs the network's and keeps the archive's commits [aside](#commits-kept-aside).
 
@@ -388,7 +411,7 @@ rad backup move ~/radicle-move.tar.zst.age
 rad backup restore radicle-move.tar.zst.age      # on the new machine
 ```
 
-`move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine by renaming it to `keys/radicle.retired`. `--keep-source` skips that. Never run two nodes with the same key, because they make your history diverge for good.
+`move` takes a `full` archive, verifies it deeply, and only then retires the key on this machine by renaming it to `keys/radicle.retired`. `--keep-source` skips that. Never run two nodes with the same key, because they make your sigrefs diverge for good.
 
 A move archive also opens in [Grove](https://grove.radicle.tools), even on a phone.
 
@@ -428,16 +451,17 @@ rad backup schedule --output /mnt/backups/radicle --keep 14 \
 rad backup schedule --output /mnt/backups/radicle --keep 14 \
                     --recipient "$(cat ~/.ssh/id_ed25519.pub)"
 
+# For another time, add any systemd calendar expression, such as --every 'Mon,Thu 04:00'
+
 rad backup schedule --status        # is it on, when does it next run, did the last one fail
 rad backup schedule --off           # stop, leaving the unit files in place
-rad backup schedule --every 'Mon,Thu 04:00'   # any systemd calendar expression
 ```
 
-Without `--recipient` or `--plaintext`, it needs `--passphrase-file`, because the timer does not see a passphrase exported in your shell. When `--output` is on a disk of its own, mount it before you run `schedule`, because only then does a run fail while the disk is missing. A laptop that was asleep at the appointed hour takes its backup when it wakes.
+Without `--recipient` or `--plaintext`, it needs `--passphrase-file` with a file that only you can read, because the timer does not see a passphrase exported in your shell. When `--output` is on a disk of its own, mount it before you run `schedule`, because only then does a run fail while the disk is missing. A laptop that was asleep at the appointed hour takes its backup when it wakes.
 
 The timer runs only while you are logged in. On a server, run `loginctl enable-linger` once, so that it also runs when you are not.
 
-It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep your own edit to a unit, delete the two marker lines at the top of it. `env` is rewritten in full each time you run `schedule`.
+It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings they read in `~/.config/rad-backup/env`. To keep your own edit to a unit, delete the two marker lines at the top of it. Each `schedule` rewrites `env`, so pass every option again.
 
 `schedule` does not save `RAD_BACKUP_TEMP_DIR`. To set it for the timer, run `systemctl --user edit rad-backup.service` and add these lines. The folder must exist, outside `/tmp` and `/var/tmp`. Working files are not encrypted, so pick a disk that no sync client uploads and that is not a USB stick.
 
@@ -445,6 +469,8 @@ It writes `~/.config/systemd/user/rad-backup.{service,timer}` and the settings t
 [Service]
 Environment="RAD_BACKUP_TEMP_DIR=<folder>"
 ```
+
+On Windows, `schedule` prints a line for you to paste into PowerShell, and exits `4` because it scheduled nothing itself. Once pasted, it has the Task Scheduler take a backup every day at 3:00, or as soon as you are signed in after that. After a run, `Get-ScheduledTaskInfo -TaskName rad-backup` shows a `LastTaskResult` of `0` if all went well.
 
 Or with cron, if you prefer:
 
@@ -497,7 +523,6 @@ Set exactly one of `recipients`, `passphraseFile` and `plaintext`. By default it
 - **It is not a node backup for a public seed.** For thousands of repositories you will be happier with `btrfs send` or ZFS snapshots, and [radicle-seed-prune](https://app.radicle.at/nodes/seed.radicle.at/rad:zxvTkxzouwrYFwycnsctrMT3iM2E).
 - **It does not rotate keys.** A compromised key needs a new identity and a delegate change.
 - **It does not upload anything or send telemetry.** Where the archive goes is entirely your business.
-- **It does not make Windows a Radicle machine.** The Windows build reads, checks and lists archives, but cannot make a file it writes readable only by you.
 
 ## As a library
 

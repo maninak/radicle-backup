@@ -7,11 +7,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
-/// Restricts a directory to its owner. Call it before anything is written into it.
-pub fn set_dir_owner_only(path: &Path) -> Result<()> {
-    set_mode(path, MODE_DIR)
-}
-
 /// Copies a file that may hold key material, writing it owner-only. A missing source is
 /// skipped, because an archive of one tier does not include what another tier would.
 pub fn copy_secret(from: &Path, to: &Path) -> Result<()> {
@@ -36,6 +31,7 @@ pub fn copy_doc(from: &Path, to: &Path) -> Result<()> {
 
 pub use crate::container::{MODE_DOC, MODE_SECRET};
 /// The mode of a working directory, or a home.
+#[cfg(unix)]
 pub const MODE_DIR: u32 = 0o700;
 
 #[cfg(unix)]
@@ -70,6 +66,20 @@ mod platform {
             .map_err(|e| Error::io(path, e))
     }
 
+    pub fn set_dir_owner_only(path: &Path) -> Result<()> {
+        set_mode(path, super::MODE_DIR)
+    }
+
+    pub fn set_file_owner_only(path: &Path) -> Result<()> {
+        set_mode(path, super::MODE_SECRET)
+    }
+
+    /// Never asked on unix, where the mode of a file is lost in silence on a disk without
+    /// modes.
+    pub fn is_open_to_others(_folder: &Path) -> bool {
+        false
+    }
+
     pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
@@ -97,44 +107,23 @@ mod platform {
 
 #[cfg(not(unix))]
 mod platform {
-    use std::sync::Once;
+    use super::{Path, Result};
 
-    use super::{Error, Path, Result};
+    #[cfg(windows)]
+    pub use crate::acl::{
+        create_private_dir, create_private_file, is_open_to_others, set_dir_owner_only,
+        set_file_owner_only,
+    };
 
-    static ANNOUNCED: Once = Once::new();
+    #[cfg(not(windows))]
+    pub use super::unprotected::{
+        create_private_dir, create_private_file, is_open_to_others, set_dir_owner_only,
+        set_file_owner_only,
+    };
 
-    /// Warns once that this platform cannot restrict a file to one user, so the file inherits
-    /// its folder's permissions. Setting an ACL needs a Windows API dependency. Revisit if a
-    /// dependency-free way to set an ACL turns up.
-    fn announce(path: &Path) {
-        ANNOUNCED.call_once(|| {
-            crate::term::warn_without_a_term(&format!(
-                "{}: this system cannot restrict a file to one user. The file gets the \
-                 permissions of its folder. Keep archives and keys inside your own user folder",
-                path.display()
-            ));
-        });
-    }
-
-    pub fn create_private_file(path: &Path) -> Result<std::fs::File> {
-        announce(path);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| Error::io(path, e))
-    }
-
-    pub fn create_private_dir(path: &Path) -> Result<()> {
-        announce(path);
-        std::fs::create_dir(path).map_err(|e| Error::io(path, e))
-    }
-
-    pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
-        if mode == super::MODE_SECRET || mode == super::MODE_DIR {
-            announce(path);
-        }
+    /// Nothing to do, because there are no mode bits. A file made owner-only stays so, a
+    /// config too.
+    pub fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
         Ok(())
     }
 
@@ -162,7 +151,62 @@ mod platform {
     }
 }
 
-pub use platform::{create_private_file, is_a_mount, same_device, set_mode};
+/// A system that is neither unix nor Windows, where nothing here knows how to keep a file
+/// private.
+#[cfg(all(not(unix), not(windows)))]
+mod unprotected {
+    use super::{Error, Path, Result};
+
+    fn refuse<T>(path: &Path) -> Result<T> {
+        let why = "this program cannot make it private on this system";
+        Err(Error::io(path, std::io::Error::other(why)))
+    }
+
+    pub fn is_open_to_others(_folder: &Path) -> bool {
+        true
+    }
+
+    pub fn create_private_file(path: &Path) -> Result<std::fs::File> {
+        refuse(path)
+    }
+
+    pub fn create_private_dir(path: &Path) -> Result<()> {
+        refuse(path)
+    }
+
+    pub fn set_dir_owner_only(path: &Path) -> Result<()> {
+        refuse(path)
+    }
+
+    pub fn set_file_owner_only(path: &Path) -> Result<()> {
+        refuse(path)
+    }
+}
+
+/// Restricts a directory, or a file, that is there already to its owner. Call it before
+/// anything is written into it.
+pub use platform::{set_dir_owner_only, set_file_owner_only};
+
+pub use platform::{create_private_file, is_a_mount, is_open_to_others, same_device, set_mode};
+
+/// Deletes or renames what another program may have open. Windows can refuse that while a node
+/// is ending, or on a USB stick or share while another run has the file open for a moment, so
+/// it is tried again for a few seconds.
+pub fn once_closed<T>(change: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match change() {
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
 
 /// Creates a directory only its owner can enter, with that mode from the moment it exists.
 ///
@@ -206,7 +250,7 @@ pub fn create_partial(partial_path: &Path) -> Result<File> {
     // A disk without locks loses only the cleanup, and the run that finds a leftover there
     // says so
     let _ = file.try_lock();
-    std::fs::rename(&unlocked_path, partial_path).map_err(|e| {
+    once_closed(|| std::fs::rename(&unlocked_path, partial_path)).map_err(|e| {
         let _ = std::fs::remove_file(&unlocked_path);
         Error::io(partial_path, e)
     })?;
@@ -284,7 +328,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         // content already on disk
         file.sync_all().map_err(|e| Error::io(&staging_path, e))?;
         set_mode(&staging_path, mode)?;
-        std::fs::rename(&staging_path, path).map_err(|e| Error::io(&staging_path, e))
+        once_closed(|| std::fs::rename(&staging_path, path))
+            .map_err(|e| Error::io(&staging_path, e))
     })();
 
     if staged.is_err() {
@@ -409,6 +454,7 @@ pub(crate) mod tests {
     #[test]
     fn a_secret_and_a_directory_are_owner_only_and_a_document_is_not() {
         assert_eq!(MODE_SECRET, 0o600);
+        #[cfg(unix)]
         assert_eq!(MODE_DIR, 0o700);
         assert_eq!(MODE_DOC, 0o644);
     }

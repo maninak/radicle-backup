@@ -251,7 +251,8 @@ if [ "$restored" -gt 0 ]; then
 	say
 	say "before you start the node or write in a repository, clone it into a new, empty home"
 	say "and compare. Step 4 of RESTORE.md shows how. If the network has newer work of yours,"
-	say "starting the node on this copy can split your history for good."
+	say "starting the node on this copy can make your sigrefs, the signed list of what you"
+	say "publish, diverge for good."
 fi
 say
 say "never run two nodes with this key at once."

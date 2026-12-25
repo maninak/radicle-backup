@@ -38,7 +38,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-latest
             cross: false
-          # Radicle does not run on Windows, so this binary only reads and checks archives
+          # For a Radicle CLI built for Windows itself. WSL uses the linux binary.
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             cross: false

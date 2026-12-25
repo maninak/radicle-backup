@@ -14,7 +14,9 @@ use crate::cmd::Commands;
 use crate::crypt::Encryption;
 use crate::error::{Error, Result};
 use crate::key::Identity;
-use crate::perms::{create_partial, delete_dead_partials, folder_of, partial_path_of, target_of};
+use crate::perms::{
+    create_partial, delete_dead_partials, folder_of, once_closed, partial_path_of, target_of,
+};
 use crate::term::Term;
 
 /// Where the archive goes.
@@ -117,7 +119,8 @@ impl Destination {
                 // its own would leave a good archive marked incomplete, which the next incomplete
                 // one replaces. A note that stays is reported once the archive is written.
                 let _ = std::fs::remove_file(sidecar_path(final_path));
-                std::fs::rename(partial_path, final_path).map_err(|e| Error::io(final_path, e))?;
+                once_closed(|| std::fs::rename(partial_path, final_path))
+                    .map_err(|e| Error::io(final_path, e))?;
                 sync_directory(term, Some(folder_of(final_path)));
                 committed.set(true);
                 Ok(Some(final_path.clone()))
@@ -274,7 +277,7 @@ fn refuse_an_unmounted_disk(mount: Option<&Path>, commands: &Commands) -> Result
             format!("the backup disk is not mounted at {}", mount.display()),
             format!(
                 "mount it and run this again. If archives should go somewhere else, run `{}` with a \
-                 new --output",
+                 new --output and the other options you gave it before",
                 commands.rad_backup("schedule")
             ),
         )),

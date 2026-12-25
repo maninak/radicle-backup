@@ -38,11 +38,13 @@ done
 trap 'for file in $files; do cp "$saved/$file" "$file"; done; rm -rf "$saved"' EXIT
 
 # The expressions switch every `#[cfg(unix)]` off, drop `#[cfg(not(unix))]` so its item
-# compiles, and make each remaining `not(unix)` true so a wrapped `cfg_attr` applies. Each file
+# compiles, and make each remaining `not(unix)` true so a wrapped `cfg_attr` applies. One
+# beside `not(windows)` is dropped, because clippy refuses an empty `all()` in a list. Each file
 # is written from its saved copy, because `sed -i` spells its suffix differently on BSD.
 for file in $files; do
 	sed -e 's/^\([[:space:]]*\)#\[cfg(unix)\]$/\1#[cfg(all(unix, any()))]/' \
 		-e '/^[[:space:]]*#\[cfg(not(unix))\]$/d' \
+		-e 's/all(not(unix), not(windows))/not(windows)/g' \
 		-e 's/not(unix)/all()/g' \
 		"$saved/$file" > "$file"
 done
