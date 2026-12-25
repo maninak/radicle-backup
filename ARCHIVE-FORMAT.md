@@ -46,7 +46,7 @@ Keys are camelCase. Unknown keys must be ignored, and unknown values of `tier` a
 ```json
 {
   "format": 1,
-  "tool": { "name": "rad-backup", "version": "0.7.0" },
+  "tool": { "name": "rad-backup", "version": "0.7.1" },
   "created": "2026-08-14T16:56:09Z",
   "tier": "state",
   "repoSelection": "private",
